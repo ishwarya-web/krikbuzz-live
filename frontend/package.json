@@ -14,9 +14,12 @@
   "license": "ISC",
   "type": "module",
   "dependencies": {
+    "i18next": "^27.2.16",
+    "i18next-browser-languagedetector": "^8.3.2",
     "motion": "^15.0.3",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "react-i18next": "^18.0.4"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^6.3.1",

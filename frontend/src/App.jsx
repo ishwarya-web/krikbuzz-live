@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence } from 'motion/react';
+import { useTranslation } from 'react-i18next';
 import { apiFetch, getToken, setToken } from './api.js';
 import AuthModal from './components/AuthModal.jsx';
 import AdminPanel from './components/AdminPanel.jsx';
@@ -28,6 +29,8 @@ function formatBallBadge(d) {
 }
 
 export default function App() {
+  const { t, i18n } = useTranslation();
+
   const [health, setHealth] = useState(null);
   const [wsStatus, setWsStatus] = useState('connecting');
   const [user, setUser] = useState(null);
@@ -74,6 +77,8 @@ export default function App() {
   const toastTimerRef = useRef(null);
   const flashTimerRef = useRef(null);
 
+  const currentLang = (i18n.resolvedLanguage || 'en').split('-')[0];
+
   const showToast = useCallback((message, kind = 'ok') => {
     setToast({ message, kind });
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -119,11 +124,11 @@ export default function App() {
       (current?.team_a?.players?.length || 0) > 0 ||
       (current?.team_b?.players?.length || 0) > 0;
     if (!hasPlayers) {
-      showToast('No Playing XI lineups saved for this match yet', 'error');
+      showToast(i18n.t('toasts.noLineups'), 'error');
       return;
     }
     setShowIntro(true);
-  }, [selectedId, lineups, showToast]);
+  }, [selectedId, lineups, showToast, i18n]);
 
   useEffect(() => {
     return () => {
@@ -144,7 +149,7 @@ export default function App() {
 
     async function boot() {
       try {
-        const [h, m, t, p] = await Promise.all([
+        const [h, m, teamRes, p] = await Promise.all([
           apiFetch('/api/health'),
           apiFetch('/api/matches'),
           apiFetch('/api/teams'),
@@ -152,7 +157,7 @@ export default function App() {
         ]);
         if (cancelled) return;
         setHealth(h);
-        setTeams(t.teams || []);
+        setTeams(teamRes.teams || []);
         setPlayers(p.players || []);
         const list = m.matches || [];
         setMatches(list);
@@ -160,7 +165,7 @@ export default function App() {
           setSelectedId(String(list[0].id));
         }
       } catch (err) {
-        if (!cancelled) showToast(`Startup failed: ${err.message}`, 'error');
+        if (!cancelled) showToast(i18n.t('toasts.startupFailed', { msg: err.message }), 'error');
       }
 
       if (getToken()) {
@@ -178,7 +183,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [showToast]);
+  }, [showToast, i18n]);
 
   const refreshScorecard = useCallback(async (matchId) => {
     if (!matchId) return;
@@ -342,28 +347,34 @@ export default function App() {
             triggerFlash({
               id: `${d.seq}-${Date.now()}`,
               kind: 'wicket',
-              badge: 'OUT',
-              title: 'WICKET!',
+              badge: i18n.t('flash.outBadge'),
+              title: i18n.t('flash.wicketTitle'),
               subtitle: `${d.dismissed_player_name || d.batsman_name} (${String(d.wicket_type || 'out').replace(/_/g, ' ')})`,
-              meta: `${d.bowler_name} • Over ${d.over_number}.${d.ball_in_over}`,
+              meta: `${d.bowler_name} • ${i18n.t('overWord')} ${d.over_number}.${d.ball_in_over}`,
             });
           } else if (Number(d.runs_bat) === 6) {
             triggerFlash({
               id: `${d.seq}-${Date.now()}`,
               kind: 'six',
               badge: '6',
-              title: 'MAXIMUM! SIX!',
-              subtitle: `${d.batsman_name} launches ${d.bowler_name}`,
-              meta: `Over ${d.over_number}.${d.ball_in_over} • ${s.batting_team_short} ${s.runs}/${s.wickets}`,
+              title: i18n.t('flash.sixTitle'),
+              subtitle: i18n.t('flash.sixSub', {
+                batter: d.batsman_name,
+                bowler: d.bowler_name,
+              }),
+              meta: `${i18n.t('overWord')} ${d.over_number}.${d.ball_in_over} • ${s.batting_team_short} ${s.runs}/${s.wickets}`,
             });
           } else if (Number(d.runs_bat) === 4) {
             triggerFlash({
               id: `${d.seq}-${Date.now()}`,
               kind: 'four',
               badge: '4',
-              title: 'FOUR!',
-              subtitle: `${d.batsman_name} beats the boundary off ${d.bowler_name}`,
-              meta: `Over ${d.over_number}.${d.ball_in_over} • ${s.batting_team_short} ${s.runs}/${s.wickets}`,
+              title: i18n.t('flash.fourTitle'),
+              subtitle: i18n.t('flash.fourSub', {
+                batter: d.batsman_name,
+                bowler: d.bowler_name,
+              }),
+              meta: `${i18n.t('overWord')} ${d.over_number}.${d.ball_in_over} • ${s.batting_team_short} ${s.runs}/${s.wickets}`,
             });
           }
 
@@ -435,7 +446,10 @@ export default function App() {
 
         if (msg.type === 'predictions_settled') {
           showToast(
-            `Over ${msg.over_number} settled: ${msg.actual_runs} runs${msg.actual_wicket ? ' + wicket' : ''}`,
+            i18n.t(
+              msg.actual_wicket ? 'toasts.overSettledWicket' : 'toasts.overSettled',
+              { over: msg.over_number, runs: msg.actual_runs }
+            ),
             'ok'
           );
           loadPredictionPanels(selectedId);
@@ -493,13 +507,13 @@ export default function App() {
       if (retryTimer) clearTimeout(retryTimer);
       if (ws) ws.close();
     };
-  }, [selectedId, playerNameById, loadPredictionPanels, refreshScorecard, showToast, triggerFlash]);
+  }, [selectedId, playerNameById, loadPredictionPanels, refreshScorecard, showToast, triggerFlash, i18n]);
 
   function handleLogout() {
     setToken('');
     setUser(null);
     if (activeTab === 'admin') setActiveTab('predictions');
-    showToast('Signed out', 'ok');
+    showToast(t('toasts.signedOut'), 'ok');
   }
 
   async function handlePredictionSubmit(e) {
@@ -521,7 +535,10 @@ export default function App() {
         body: JSON.stringify(body),
       });
       showToast(
-        `Prediction saved for Over ${data.prediction.over_number}: ${data.prediction.predicted_runs} runs`,
+        t('toasts.predSaved', {
+          over: data.prediction.over_number,
+          runs: data.prediction.predicted_runs,
+        }),
         'ok'
       );
       loadPredictionPanels(selectedId);
@@ -549,7 +566,9 @@ export default function App() {
       setChatInput('');
       if (data.held_for_review) {
         showToast(
-          `Held for moderation review: ${data.message?.moderation_reason || 'flagged'}`,
+          t('toasts.heldModeration', {
+            reason: data.message?.moderation_reason || t('toasts.flagged'),
+          }),
           'error'
         );
       }
@@ -579,7 +598,7 @@ export default function App() {
         if (prev.some((q) => String(q.id) === String(data.interaction.id))) return prev;
         return [data.interaction, ...prev];
       });
-      showToast(`Answered using ${data.model}`, 'ok');
+      showToast(t('toasts.answeredUsing', { model: data.model }), 'ok');
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
@@ -610,18 +629,31 @@ export default function App() {
         </div>
 
         <div className="top-right">
+          <select
+            className="lang-select"
+            aria-label="Language"
+            value={currentLang}
+            onChange={(e) => i18n.changeLanguage(e.target.value)}
+          >
+            <option value="en">English</option>
+            <option value="hi">हिंदी</option>
+            <option value="te">తెలుగు</option>
+          </select>
+
           <div className="user-bar">
             {user ? (
               <>
                 <span className="user-name">{user.name}</span>
-                <span className="role-tag">{user.role}</span>
+                <span className="role-tag">
+                  {t(`roles.${user.role}`, { defaultValue: user.role })}
+                </span>
                 <button type="button" className="btn-ghost" onClick={handleLogout}>
-                  Logout
+                  {t('signOut')}
                 </button>
               </>
             ) : (
               <button type="button" className="btn-primary" onClick={() => setShowAuth(true)}>
-                Sign In
+                {t('signIn')}
               </button>
             )}
           </div>
@@ -643,9 +675,11 @@ export default function App() {
             >
               <div className="card-head">
                 <span className="format-tag">
-                  {m.format} • {m.total_overs} ov
+                  {m.format} • {m.total_overs} {t('ovShort')}
                 </span>
-                <span className={`badge ${m.status}`}>{m.status}</span>
+                <span className={`badge ${m.status}`}>
+                  {t(`status.${m.status}`, { defaultValue: m.status })}
+                </span>
               </div>
               <h3>{m.title}</h3>
               <p className="venue-sm">{m.venue}</p>
@@ -653,7 +687,7 @@ export default function App() {
                 <div className="mini-score">
                   {getBattingShort(m)} {m.current_runs}/{m.current_wickets}{' '}
                   <span>
-                    ({m.current_overs} ov • RR {m.current_run_rate})
+                    ({m.current_overs} {t('ovShort')} • {t('rr')} {m.current_run_rate})
                   </span>
                 </div>
               )}
@@ -669,16 +703,23 @@ export default function App() {
             <div className="hero-top">
               <div>
                 <div className="hero-badge-row">
-                  <span className={`badge ${activeMatch.status}`}>{activeMatch.status}</span>
+                  <span className={`badge ${activeMatch.status}`}>
+                    {t(`status.${activeMatch.status}`, { defaultValue: activeMatch.status })}
+                  </span>
                   <button type="button" className="btn-replay" onClick={handleReplayIntro}>
-                    Replay 3D Lineup
+                    {t('replayLineup')}
                   </button>
                 </div>
                 <h2 className="hero-title">{activeMatch.title}</h2>
                 <p className="hero-sub">
                   {activeMatch.venue}
                   {activeMatch.toss_winner_short
-                    ? ` • Toss: ${activeMatch.toss_winner_short} chose to ${activeMatch.toss_decision}`
+                    ? ` • ${t('tossLine', {
+                        team: activeMatch.toss_winner_short,
+                        decision: t(`tossDecision.${activeMatch.toss_decision}`, {
+                          defaultValue: activeMatch.toss_decision,
+                        }),
+                      })}`
                     : ''}
                 </p>
               </div>
@@ -689,13 +730,15 @@ export default function App() {
                     {activeInnings.batting_team_short} {activeInnings.runs}/{activeInnings.wickets}
                   </div>
                   <div className="hero-meta">
-                    {activeInnings.overs} ov • RR {activeInnings.run_rate} • Extras{' '}
-                    {activeInnings.extras}
-                    {activeInnings.target_runs ? ` • Target ${activeInnings.target_runs}` : ''}
+                    {activeInnings.overs} {t('ovShort')} • {t('rr')} {activeInnings.run_rate} •{' '}
+                    {t('extras')} {activeInnings.extras}
+                    {activeInnings.target_runs
+                      ? ` • ${t('target')} ${activeInnings.target_runs}`
+                      : ''}
                   </div>
                 </div>
               ) : (
-                <div className="hero-meta">Match not started yet</div>
+                <div className="hero-meta">{t('matchNotStarted')}</div>
               )}
             </div>
 
@@ -704,7 +747,7 @@ export default function App() {
             {activeInnings && (
               <div className="crease-bar">
                 <span>
-                  Striker:{' '}
+                  {t('striker')}:{' '}
                   {activeInnings.striker_id ? (
                     <button
                       type="button"
@@ -718,7 +761,7 @@ export default function App() {
                   )}
                 </span>
                 <span>
-                  Non-striker:{' '}
+                  {t('nonStriker')}:{' '}
                   {activeInnings.non_striker_id ? (
                     <button
                       type="button"
@@ -732,7 +775,7 @@ export default function App() {
                   )}
                 </span>
                 <span>
-                  Bowler:{' '}
+                  {t('bowler')}:{' '}
                   {activeInnings.current_bowler_id ? (
                     <button
                       type="button"
@@ -752,8 +795,8 @@ export default function App() {
               <div className="innings-strip">
                 {innings.map((inn) => (
                   <span key={inn.id} className="inn-pill">
-                    Inn {inn.innings_number}: {inn.batting_team_short} {inn.runs}/{inn.wickets} (
-                    {inn.overs} ov)
+                    {t('innShort', { num: inn.innings_number })}: {inn.batting_team_short}{' '}
+                    {inn.runs}/{inn.wickets} ({inn.overs} {t('ovShort')})
                   </span>
                 ))}
               </div>
@@ -761,8 +804,9 @@ export default function App() {
 
             {overSummary && (
               <div className="summary-banner">
-                <strong>AI Over {overSummary.over_number} Summary</strong> ({overSummary.runs}{' '}
-                runs, {overSummary.wickets} wkts): {overSummary.summary}
+                <strong>{t('aiOverSummary', { over: overSummary.over_number })}</strong> (
+                {t('runsWkts', { runs: overSummary.runs, wickets: overSummary.wickets })}):{' '}
+                {overSummary.summary}
               </div>
             )}
           </section>
@@ -776,25 +820,27 @@ export default function App() {
                     className={`tab-btn ${mainTab === 'feed' ? 'active' : ''}`}
                     onClick={() => setMainTab('feed')}
                   >
-                    Live Feed
+                    {t('liveFeed')}
                   </button>
                   <button
                     type="button"
                     className={`tab-btn ${mainTab === 'scorecard' ? 'active' : ''}`}
                     onClick={() => setMainTab('scorecard')}
                   >
-                    Scorecard
+                    {t('scorecard')}
                   </button>
                   <button
                     type="button"
                     className={`tab-btn ${mainTab === 'lineup' ? 'active' : ''}`}
                     onClick={() => setMainTab('lineup')}
                   >
-                    Playing XI
+                    {t('playingXI')}
                   </button>
                 </div>
                 {mainTab === 'feed' && (
-                  <span className="format-tag">{deliveries.length} events</span>
+                  <span className="format-tag">
+                    {t('eventsCount', { count: deliveries.length })}
+                  </span>
                 )}
               </div>
 
@@ -808,7 +854,7 @@ export default function App() {
                           <span
                             key={d.seq}
                             className={`ball-chip ${b.cls}`}
-                            title={`Over ${d.over_number}.${d.ball_in_over}: ${d.commentary}`}
+                            title={`${t('overWord')} ${d.over_number}.${d.ball_in_over}: ${d.commentary}`}
                           >
                             {b.label}
                           </span>
@@ -818,7 +864,7 @@ export default function App() {
                   )}
 
                   {deliveries.length === 0 ? (
-                    <p className="muted-sm">No deliveries bowled yet.</p>
+                    <p className="muted-sm">{t('noDeliveries')}</p>
                   ) : (
                     <div className="feed-list">
                       {deliveries.map((d) => {
@@ -839,7 +885,7 @@ export default function App() {
                                 >
                                   {d.bowler_name}
                                 </button>{' '}
-                                to{' '}
+                                {t('to')}{' '}
                                 <button
                                   type="button"
                                   className="player-link"
@@ -881,11 +927,13 @@ export default function App() {
                               {team.name} ({team.short_name})
                             </button>
                           </h4>
-                          <span className="format-tag">{team.players?.length || 0} players</span>
+                          <span className="format-tag">
+                            {t('playersCount', { count: team.players?.length || 0 })}
+                          </span>
                         </div>
 
                         {!team.players || team.players.length === 0 ? (
-                          <p className="muted-sm">No lineup set yet.</p>
+                          <p className="muted-sm">{t('noLineup')}</p>
                         ) : (
                           <div className="xi-list">
                             {team.players.map((p) => (
@@ -927,21 +975,21 @@ export default function App() {
                   className={`tab-btn ${activeTab === 'predictions' ? 'active' : ''}`}
                   onClick={() => setActiveTab('predictions')}
                 >
-                  Predictions
+                  {t('predictions.tab')}
                 </button>
                 <button
                   type="button"
                   className={`tab-btn ${activeTab === 'chat' ? 'active' : ''}`}
                   onClick={() => setActiveTab('chat')}
                 >
-                  Chat ({chatMessages.length})
+                  {t('chat.tab', { count: chatMessages.length })}
                 </button>
                 <button
                   type="button"
                   className={`tab-btn ${activeTab === 'qa' ? 'active' : ''}`}
                   onClick={() => setActiveTab('qa')}
                 >
-                  Ask Gemini
+                  {t('qa.tab')}
                 </button>
                 {user?.role === 'admin' && (
                   <button
@@ -949,7 +997,7 @@ export default function App() {
                     className={`tab-btn ${activeTab === 'admin' ? 'active' : ''}`}
                     onClick={() => setActiveTab('admin')}
                   >
-                    Admin
+                    {t('adminTab')}
                   </button>
                 )}
               </div>
@@ -957,28 +1005,30 @@ export default function App() {
               {activeTab === 'predictions' && (
                 <div className="panel-stack">
                   <div className="sub-card">
-                    <h4>Over {predSummary?.over_number || '—'} Crowd Pulse</h4>
+                    <h4>
+                      {t('predictions.crowdPulse', { over: predSummary?.over_number || '—' })}
+                    </h4>
                     <div className="stat-grid">
                       <div className="stat-box">
                         <div className="stat-val">{predSummary?.total_predictions ?? 0}</div>
-                        <div className="stat-lbl">Votes</div>
+                        <div className="stat-lbl">{t('predictions.votes')}</div>
                       </div>
                       <div className="stat-box">
                         <div className="stat-val">{predSummary?.avg_predicted_runs ?? '—'}</div>
-                        <div className="stat-lbl">Avg Runs</div>
+                        <div className="stat-lbl">{t('predictions.avgRuns')}</div>
                       </div>
                       <div className="stat-box">
                         <div className="stat-val">{predSummary?.wicket_pct ?? 0}%</div>
-                        <div className="stat-lbl">Wicket Call</div>
+                        <div className="stat-lbl">{t('predictions.wicketCall')}</div>
                       </div>
                     </div>
                   </div>
 
                   <form onSubmit={handlePredictionSubmit} className="sub-card stack-form">
-                    <h4>Lock Your Over Call</h4>
+                    <h4>{t('predictions.lockCall')}</h4>
                     <div className="grid-2">
                       <label className="field">
-                        <span>Over #</span>
+                        <span>{t('predictions.overNum')}</span>
                         <input
                           type="number"
                           min={1}
@@ -989,7 +1039,7 @@ export default function App() {
                         />
                       </label>
                       <label className="field">
-                        <span>Predicted runs</span>
+                        <span>{t('predictions.predictedRuns')}</span>
                         <input
                           type="number"
                           min={0}
@@ -1006,26 +1056,32 @@ export default function App() {
                         checked={predWicket}
                         onChange={(e) => setPredWicket(e.target.checked)}
                       />
-                      <span>Wicket will fall in this over</span>
+                      <span>{t('predictions.wicketWillFall')}</span>
                     </label>
                     <button type="submit" className="btn-primary" disabled={predBusy}>
-                      {user ? (predBusy ? 'Saving...' : 'Submit Prediction') : 'Sign In to Predict'}
+                      {user
+                        ? predBusy
+                          ? t('predictions.saving')
+                          : t('predictions.submit')
+                        : t('predictions.signInToPredict')}
                     </button>
                   </form>
 
                   {user && myPreds.predictions?.length > 0 && (
                     <div className="sub-card">
                       <div className="sub-head">
-                        <h4>My Predictions</h4>
-                        <span className="pill ok">{myPreds.total_points} pts</span>
+                        <h4>{t('predictions.myPredictions')}</h4>
+                        <span className="pill ok">
+                          {t('predictions.ptsCount', { count: myPreds.total_points })}
+                        </span>
                       </div>
                       <table className="mini-table">
                         <thead>
                           <tr>
-                            <th>Over</th>
-                            <th>Pick</th>
-                            <th>Actual</th>
-                            <th>Pts</th>
+                            <th>{t('predictions.colOver')}</th>
+                            <th>{t('predictions.colPick')}</th>
+                            <th>{t('predictions.colActual')}</th>
+                            <th>{t('predictions.colPts')}</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -1040,7 +1096,7 @@ export default function App() {
                               <td>
                                 {p.is_settled
                                   ? `${p.actual_runs}r ${p.actual_wicket ? '+W' : ''}`
-                                  : 'Pending'}
+                                  : t('predictions.pending')}
                               </td>
                               <td>{p.is_settled ? p.points_awarded : '—'}</td>
                             </tr>
@@ -1051,17 +1107,17 @@ export default function App() {
                   )}
 
                   <div className="sub-card">
-                    <h4>Leaderboard</h4>
+                    <h4>{t('predictions.leaderboard')}</h4>
                     {leaderboard.length === 0 ? (
-                      <p className="muted-sm">Points appear once an over completes and settles.</p>
+                      <p className="muted-sm">{t('predictions.leaderboardEmpty')}</p>
                     ) : (
                       <table className="mini-table">
                         <thead>
                           <tr>
-                            <th>Fan</th>
-                            <th>Overs</th>
-                            <th>Exact</th>
-                            <th>Pts</th>
+                            <th>{t('predictions.colFan')}</th>
+                            <th>{t('predictions.colOvers')}</th>
+                            <th>{t('predictions.colExact')}</th>
+                            <th>{t('predictions.colPts')}</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -1086,13 +1142,15 @@ export default function App() {
                 <div className="panel-stack">
                   <div className="chat-list">
                     {chatMessages.length === 0 ? (
-                      <p className="muted-sm">No approved messages yet.</p>
+                      <p className="muted-sm">{t('chat.empty')}</p>
                     ) : (
                       chatMessages.map((m) => (
                         <div key={m.id} className="chat-item">
                           <div className="chat-head">
                             <strong>{m.user_name}</strong>
-                            {m.user_role === 'admin' && <span className="role-tag">admin</span>}
+                            {m.user_role === 'admin' && (
+                              <span className="role-tag">{t('roles.admin')}</span>
+                            )}
                           </div>
                           <p className="chat-body">{m.body}</p>
                         </div>
@@ -1102,16 +1160,20 @@ export default function App() {
 
                   <form onSubmit={handleChatSubmit} className="stack-form">
                     <label className="field">
-                      <span>Say something ({chatInput.length}/300)</span>
+                      <span>{t('chat.label', { count: chatInput.length })}</span>
                       <textarea
                         value={chatInput}
                         onChange={(e) => setChatInput(e.target.value)}
                         maxLength={300}
-                        placeholder={user ? 'React to the match...' : 'Sign in to chat'}
+                        placeholder={user ? t('chat.placeholder') : t('chat.signInPlaceholder')}
                       />
                     </label>
                     <button type="submit" className="btn-primary" disabled={chatBusy}>
-                      {user ? (chatBusy ? 'Sending...' : 'Send Message') : 'Sign In to Chat'}
+                      {user
+                        ? chatBusy
+                          ? t('chat.sending')
+                          : t('chat.send')
+                        : t('chat.signInToChat')}
                     </button>
                   </form>
                 </div>
@@ -1126,41 +1188,49 @@ export default function App() {
                         className={`segment-btn ${qaType === 'ask_match' ? 'active' : ''}`}
                         onClick={() => setQaType('ask_match')}
                       >
-                        Ask the Match
+                        {t('qa.askMatch')}
                       </button>
                       <button
                         type="button"
                         className={`segment-btn ${qaType === 'over_break' ? 'active' : ''}`}
                         onClick={() => setQaType('over_break')}
                       >
-                        Over-Break Broadcast
+                        {t('qa.overBreak')}
                       </button>
                     </div>
 
                     <label className="field">
-                      <span>Question grounded in live match data</span>
+                      <span>{t('qa.label')}</span>
                       <textarea
                         value={qaQuestion}
                         onChange={(e) => setQaQuestion(e.target.value)}
                         maxLength={300}
-                        placeholder="e.g., How many boundaries has Kohli hit so far?"
+                        placeholder={t('qa.placeholder')}
                       />
                     </label>
                     <button type="submit" className="btn-primary" disabled={qaBusy}>
-                      {user ? (qaBusy ? 'Asking Gemini...' : 'Ask Gemini') : 'Sign In to Ask'}
+                      {user
+                        ? qaBusy
+                          ? t('qa.asking')
+                          : t('qa.submit')
+                        : t('qa.signInToAsk')}
                     </button>
                   </form>
 
                   <div className="qa-list">
                     {qaList.length === 0 ? (
-                      <p className="muted-sm">No Q&amp;A entries yet.</p>
+                      <p className="muted-sm">{t('qa.empty')}</p>
                     ) : (
                       qaList.map((q) => (
                         <div key={q.id} className="qa-item">
                           <p className="qa-q">{q.question}</p>
                           <p className="qa-a">{q.answer}</p>
                           <div className="qa-meta">
-                            <span>{q.qa_type === 'over_break' ? 'Over Break' : 'Ask Match'}</span>
+                            <span>
+                              {q.qa_type === 'over_break'
+                                ? t('qa.tagOverBreak')
+                                : t('qa.tagAskMatch')}
+                            </span>
                             <span>seq #{q.grounded_seq}</span>
                           </div>
                         </div>
@@ -1213,7 +1283,7 @@ export default function App() {
           onClose={() => setShowAuth(false)}
           onAuthenticated={(u) => {
             setUser(u);
-            showToast(`Welcome, ${u.name}!`, 'ok');
+            showToast(t('toasts.welcome', { name: u.name }), 'ok');
           }}
         />
       )}
