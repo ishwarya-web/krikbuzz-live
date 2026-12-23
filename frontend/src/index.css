@@ -2234,3 +2234,19 @@ textarea {
 .fm-over-input input {
   width: 56px;
 }
+
+.lang-select {
+  background: transparent;
+  color: inherit;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.lang-select option {
+  background: #111827;
+  color: #f9fafb;
+}
