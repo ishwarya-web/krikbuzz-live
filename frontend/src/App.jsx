@@ -610,20 +610,6 @@ export default function App() {
         </div>
 
         <div className="top-right">
-          <div className="status-strip">
-            <span className={`pill ${health?.postgres === 'connected' ? 'ok' : ''}`}>
-              DB: {health?.postgres || '...'}
-            </span>
-            <span className={`pill ${health?.redis === 'connected' ? 'ok' : ''}`}>
-              Redis: {health?.redis || '...'}
-            </span>
-            <span
-              className={`pill ${wsStatus === 'connected' ? 'ok' : wsStatus === 'error' ? 'err' : ''}`}
-            >
-              WS: {wsStatus}
-            </span>
-          </div>
-
           <div className="user-bar">
             {user ? (
               <>
