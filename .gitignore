@@ -1,0 +1,13 @@
+cd C:\Users\ishwa\krikbuzz-live
+@"
+node_modules/
+.env
+.env.*
+!.env.example
+frontend/dist/
+backend/dist/
+*.log
+.DS_Store
+Thumbs.db
+upgrade-features.mjs
+"@ | Set-Content -Path .gitignore -Encoding UTF8
