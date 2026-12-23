@@ -1,0 +1,8 @@
+{
+  "name": "krikbuzz-live",
+  "private": true,
+  "scripts": {
+    "build": "npm --prefix frontend install --include=dev && npm --prefix frontend run build && npm --prefix backend install",
+    "start": "node backend/src/server.js"
+  }
+}

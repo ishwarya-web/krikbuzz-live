@@ -56,13 +56,21 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const frontendDist = path.resolve(__dirname, '../../frontend/dist');
 
 if (fs.existsSync(frontendDist)) {
+  console.log(`Serving frontend from ${frontendDist}`);
   app.use(express.static(frontendDist));
   app.use((req, res, next) => {
-    if (req.method === 'GET' && !req.path.startsWith('/api/') && !req.path.startsWith('/ws')) {
+    if (
+      req.method === 'GET' &&
+      req.path !== '/api' &&
+      !req.path.startsWith('/api/') &&
+      !req.path.startsWith('/ws')
+    ) {
       return res.sendFile(path.join(frontendDist, 'index.html'));
     }
     next();
   });
+} else {
+  console.warn(`frontend/dist not found at ${frontendDist} — API-only mode`);
 }
 
 // 404 fallback
@@ -90,9 +98,9 @@ async function start() {
 
     await initWebSocket(server);
 
-    server.listen(PORT, () => {
-      console.log(`Krikbuzz Live API listening on http://localhost:${PORT}`);
-    });
+    server.listen(PORT, '0.0.0.0', () => {
+    console.log(`Krikbuzz Live listening on http://0.0.0.0:${PORT}`);
+  });
   } catch (err) {
     console.error('Failed to start server:', err.message);
     process.exit(1);
