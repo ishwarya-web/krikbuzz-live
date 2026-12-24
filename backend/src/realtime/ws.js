@@ -116,6 +116,8 @@ async function sendCatchup(ws, matchId, sinceSeq) {
        d.wicket_type,
        d.dismissed_player_id,
        dp.name AS dismissed_player_name,
+       d.pitch_zone,
+       d.shot_zone,
        d.commentary,
        d.created_at
      FROM deliveries d

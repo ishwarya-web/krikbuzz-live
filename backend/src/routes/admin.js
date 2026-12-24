@@ -131,6 +131,20 @@ adminRouter.post('/matches/:id/deliveries', async (req, res, next) => {
     }
   }
 
+  const pitchZone =
+    req.body?.pitch_zone !== undefined &&
+    req.body?.pitch_zone !== null &&
+    String(req.body.pitch_zone).trim() !== ''
+      ? String(req.body.pitch_zone).trim().toLowerCase()
+      : null;
+
+  const shotZone =
+    req.body?.shot_zone !== undefined &&
+    req.body?.shot_zone !== null &&
+    String(req.body.shot_zone).trim() !== ''
+      ? String(req.body.shot_zone).trim().toLowerCase()
+      : null;
+
   const isLegalBall = rawExtra !== 'wide' && rawExtra !== 'no_ball' && rawExtra !== 'penalty';
   const isWicket = Boolean(req.body?.is_wicket);
   const wicketType = isWicket
@@ -279,6 +293,8 @@ adminRouter.post('/matches/:id/deliveries', async (req, res, next) => {
         dismissed_player_id: dismissedPlayerId,
         fielder_id: fielderId,
         new_batsman_id: newBatsmanId,
+        pitch_zone: pitchZone,
+        shot_zone: shotZone,
       },
       dismissedIds,
       battingTeamIds,
@@ -389,8 +405,9 @@ adminRouter.post('/matches/:id/deliveries', async (req, res, next) => {
       `INSERT INTO deliveries (
          match_id, innings_id, seq, over_number, ball_in_over,
          batsman_id, bowler_id, runs_bat, extras, extra_type,
-         is_legal_ball, is_wicket, wicket_type, dismissed_player_id, fielder_id, commentary
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+         is_legal_ball, is_wicket, wicket_type, dismissed_player_id, fielder_id,
+         pitch_zone, shot_zone, commentary
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
        RETURNING *`,
       [
         matchId,
@@ -408,6 +425,8 @@ adminRouter.post('/matches/:id/deliveries', async (req, res, next) => {
         wicketType,
         dismissedPlayerId,
         fielderId,
+        pitchZone,
+        shotZone,
         commentary,
       ]
     );

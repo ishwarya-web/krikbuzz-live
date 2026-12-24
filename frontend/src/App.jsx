@@ -8,6 +8,7 @@ import PlayingXIIntro from './components/PlayingXIIntro.jsx';
 import MatchCanvasFlash from './components/MatchCanvasFlash.jsx';
 import ScorecardPanel from './components/ScorecardPanel.jsx';
 import PlayerDrawer from './components/PlayerDrawer.jsx';
+import HeatMapPanel from './components/HeatMapPanel.jsx';
 
 function mergeDeliveries(existing, incoming) {
   const map = new Map();
@@ -202,7 +203,7 @@ export default function App() {
         const [detail, delRes, chatRes, qaRes, sumRes, lbRes, lineupRes, scRes] =
           await Promise.all([
             apiFetch(`/api/matches/${matchId}`),
-            apiFetch(`/api/matches/${matchId}/deliveries?sinceSeq=0&limit=100`),
+            apiFetch(`/api/matches/${matchId}/deliveries?sinceSeq=0&limit=200`),
             apiFetch(`/api/matches/${matchId}/chat?limit=50`),
             apiFetch(`/api/matches/${matchId}/qa?limit=20`),
             apiFetch(`/api/matches/${matchId}/predictions/summary`),
@@ -831,6 +832,13 @@ export default function App() {
                   </button>
                   <button
                     type="button"
+                    className={`tab-btn ${mainTab === 'heatmap' ? 'active' : ''}`}
+                    onClick={() => setMainTab('heatmap')}
+                  >
+                    {t('heatMap', { defaultValue: 'Heat Map' })}
+                  </button>
+                  <button
+                    type="button"
                     className={`tab-btn ${mainTab === 'lineup' ? 'active' : ''}`}
                     onClick={() => setMainTab('lineup')}
                   >
@@ -910,6 +918,10 @@ export default function App() {
                   onSelectPlayer={openPlayerDrawer}
                   onSelectTeam={openTeamDrawer}
                 />
+              )}
+
+              {mainTab === 'heatmap' && (
+                <HeatMapPanel deliveries={deliveries} innings={innings} />
               )}
 
               {mainTab === 'lineup' && (

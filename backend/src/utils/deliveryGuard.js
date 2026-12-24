@@ -16,6 +16,24 @@ const VALID_WICKET_TYPES = new Set([
 const WIDE_ALLOWED_WICKETS = new Set(['stumped', 'run_out', 'hit_wicket']);
 const BALL_NO_BAT_EXTRAS = new Set(['wide', 'bye', 'leg_bye', 'penalty']);
 
+const VALID_PITCH_ZONES = new Set([
+  'short_wide_off', 'short_off', 'short_middle', 'short_leg', 'short_wide_leg',
+  'good_wide_off', 'good_off', 'good_middle', 'good_leg', 'good_wide_leg',
+  'full_wide_off', 'full_off', 'full_middle', 'full_leg', 'full_wide_leg',
+  'yorker_wide_off', 'yorker_off', 'yorker_middle', 'yorker_leg', 'yorker_wide_leg',
+]);
+
+const VALID_SHOT_ZONES = new Set([
+  'fine_leg',
+  'square_leg',
+  'mid_wicket',
+  'long_on',
+  'long_off',
+  'extra_cover',
+  'point',
+  'third_man',
+]);
+
 /**
  * Throws an HTTP 400 or 409 error if the delivery would violate cricket rules.
  * Call this inside your DB transaction AFTER locking the match/innings row
@@ -194,6 +212,29 @@ export function assertValidDelivery({
       if (newBatsmanId === strikerId || newBatsmanId === nonStrikerId) {
         throw httpError(409, 'New batter is already on the crease.');
       }
+    }
+  }
+
+  // 5. Validate optional heat-map zones
+  if (
+    payload.pitch_zone !== undefined &&
+    payload.pitch_zone !== null &&
+    String(payload.pitch_zone).trim() !== ''
+  ) {
+    const pitchZone = String(payload.pitch_zone).trim().toLowerCase();
+    if (!VALID_PITCH_ZONES.has(pitchZone)) {
+      throw httpError(400, `Invalid pitch_zone "${pitchZone}".`);
+    }
+  }
+
+  if (
+    payload.shot_zone !== undefined &&
+    payload.shot_zone !== null &&
+    String(payload.shot_zone).trim() !== ''
+  ) {
+    const shotZone = String(payload.shot_zone).trim().toLowerCase();
+    if (!VALID_SHOT_ZONES.has(shotZone)) {
+      throw httpError(400, `Invalid shot_zone "${shotZone}".`);
     }
   }
 }

@@ -91,6 +91,8 @@ CREATE TABLE IF NOT EXISTS deliveries (
   is_wicket BOOLEAN NOT NULL DEFAULT FALSE,
   wicket_type VARCHAR(30),
   dismissed_player_id BIGINT REFERENCES players(id),
+  pitch_zone TEXT,
+  shot_zone TEXT,
   commentary TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (match_id, seq)

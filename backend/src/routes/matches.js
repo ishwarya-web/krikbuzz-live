@@ -178,6 +178,8 @@ matchesRouter.get('/:id', async (req, res, next) => {
          dp.name AS dismissed_player_name,
          d.fielder_id,
          fl.name AS fielder_name,
+         d.pitch_zone,
+         d.shot_zone,
          d.commentary,
          d.created_at
        FROM deliveries d
@@ -265,6 +267,8 @@ matchesRouter.get('/:id/deliveries', async (req, res, next) => {
          dp.name AS dismissed_player_name,
          d.fielder_id,
          fl.name AS fielder_name,
+         d.pitch_zone,
+         d.shot_zone,
          d.commentary,
          d.created_at
        FROM deliveries d

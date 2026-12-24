@@ -5,6 +5,49 @@ import FieldMapEditor from './FieldMapEditor.jsx';
 const ALL_WICKET_TYPES = ['caught', 'bowled', 'lbw', 'run_out', 'stumped', 'hit_wicket'];
 const FIELDER_WICKETS = new Set(['caught', 'stumped', 'run_out']);
 
+const PITCH_LENGTHS = [
+  { id: 'short', label: 'Short' },
+  { id: 'good', label: 'Good' },
+  { id: 'full', label: 'Full' },
+  { id: 'yorker', label: 'Yorker' },
+];
+
+const PITCH_LINES = [
+  { id: 'wide_off', label: 'W.Off' },
+  { id: 'off', label: 'Off' },
+  { id: 'middle', label: 'Mid' },
+  { id: 'leg', label: 'Leg' },
+  { id: 'wide_leg', label: 'W.Leg' },
+];
+
+const SHOT_ZONES = [
+  { id: 'fine_leg', label: 'Fine Leg' },
+  { id: 'square_leg', label: 'Square Leg' },
+  { id: 'mid_wicket', label: 'Mid-Wicket' },
+  { id: 'long_on', label: 'Long On' },
+  { id: 'long_off', label: 'Long Off' },
+  { id: 'extra_cover', label: 'Extra Cover' },
+  { id: 'point', label: 'Point' },
+  { id: 'third_man', label: 'Third Man' },
+];
+
+function formatPitchZone(zoneId) {
+  if (!zoneId) return '';
+  for (const len of PITCH_LENGTHS) {
+    if (zoneId.startsWith(`${len.id}_`)) {
+      const lineId = zoneId.slice(len.id.length + 1);
+      const line = PITCH_LINES.find((l) => l.id === lineId);
+      return `${len.label} ${line ? line.label : lineId}`;
+    }
+  }
+  return zoneId;
+}
+
+function formatShotZone(zoneId) {
+  if (!zoneId) return '';
+  return SHOT_ZONES.find((z) => z.id === zoneId)?.label || zoneId;
+}
+
 function formatWicketLabel(type) {
   const labels = {
     caught: 'Caught',
@@ -166,6 +209,9 @@ export default function AdminPanel({
   const [fielderId, setFielderId] = useState('');
   const [newBatsmanId, setNewBatsmanId] = useState('');
   const [bowlerId, setBowlerId] = useState('');
+  const [pitchZone, setPitchZone] = useState('');
+  const [shotZone, setShotZone] = useState('');
+  const [showZonePicker, setShowZonePicker] = useState(true);
   const [commentary, setCommentary] = useState('');
   const [useAi, setUseAi] = useState(true);
   const [pendingConfirm, setPendingConfirm] = useState(false);
@@ -395,6 +441,8 @@ export default function AdminPanel({
     setTossWinnerId(String(match.team_a_id || ''));
     setTossDecision('bat');
     setFielderId('');
+    setPitchZone('');
+    setShotZone('');
     setPendingConfirm(false);
     setFormError('');
   }, [match.id, match.status, match.status_text, match.team_a_id]);
@@ -472,6 +520,8 @@ export default function AdminPanel({
     fielderId,
     newBatsmanId,
     bowlerId,
+    pitchZone,
+    shotZone,
     match.id,
   ]);
 
@@ -585,6 +635,12 @@ export default function AdminPanel({
         payload.extra_type = extraType;
         payload.extras = Number(extras);
       }
+      if (pitchZone) {
+        payload.pitch_zone = pitchZone;
+      }
+      if (shotZone) {
+        payload.shot_zone = shotZone;
+      }
       if (isWicket) {
         payload.wicket_type = wicketType;
         payload.dismissed_player_id = dismissedId;
@@ -610,6 +666,8 @@ export default function AdminPanel({
       setIsWicket(false);
       setFielderId('');
       setNewBatsmanId('');
+      setPitchZone('');
+      setShotZone('');
       setCommentary('');
       setRunsBat(0);
       setPendingConfirm(false);
@@ -1204,6 +1262,92 @@ export default function AdminPanel({
                 </div>
               )}
 
+              {/* Optional Heat Map Zone Picker */}
+              <div className="hm-picker">
+                <div className="hm-picker-head">
+                  <button
+                    type="button"
+                    className="hm-picker-toggle"
+                    onClick={() => setShowZonePicker((v) => !v)}
+                  >
+                    {showZonePicker ? '▾' : '▸'} Pitch &amp; Shot Zone (optional)
+                  </button>
+                  {(pitchZone || shotZone) && (
+                    <button
+                      type="button"
+                      className="btn-chip"
+                      onClick={() => {
+                        setPitchZone('');
+                        setShotZone('');
+                      }}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+
+                {(pitchZone || shotZone) && !showZonePicker && (
+                  <p className="muted-sm">
+                    {pitchZone ? `Pitch: ${formatPitchZone(pitchZone)}` : ''}
+                    {pitchZone && shotZone ? ' · ' : ''}
+                    {shotZone ? `Shot: ${formatShotZone(shotZone)}` : ''}
+                  </p>
+                )}
+
+                {showZonePicker && (
+                  <div className="hm-picker-body">
+                    <div className="hm-mini-pitch">
+                      <div className="hm-mini-label">
+                        Pitch zone (bowler → batter, RHB)
+                        {pitchZone && <span className="hm-sel-tag">{formatPitchZone(pitchZone)}</span>}
+                      </div>
+                      <div className="hm-mini-cols">
+                        <span />
+                        {PITCH_LINES.map((l) => (
+                          <span key={l.id}>{l.label}</span>
+                        ))}
+                      </div>
+                      {PITCH_LENGTHS.map((len) => (
+                        <div key={len.id} className="hm-mini-row">
+                          <span className="hm-mini-row-lbl">{len.label}</span>
+                          {PITCH_LINES.map((line) => {
+                            const id = `${len.id}_${line.id}`;
+                            return (
+                              <button
+                                key={id}
+                                type="button"
+                                className={`hm-mini-cell ${pitchZone === id ? 'active' : ''}`}
+                                onClick={() => setPitchZone((prev) => (prev === id ? '' : id))}
+                                title={`${len.label} ${line.label}`}
+                              />
+                            );
+                          })}
+                        </div>
+                      ))}
+                    </div>
+
+                    <div>
+                      <div className="hm-mini-label">
+                        Shot direction (optional)
+                        {shotZone && <span className="hm-sel-tag">{formatShotZone(shotZone)}</span>}
+                      </div>
+                      <div className="hm-shot-chips">
+                        {SHOT_ZONES.map((z) => (
+                          <button
+                            key={z.id}
+                            type="button"
+                            className={`hm-shot-chip ${shotZone === z.id ? 'active' : ''}`}
+                            onClick={() => setShotZone((prev) => (prev === z.id ? '' : z.id))}
+                          >
+                            {z.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <label className="field">
                 <span>Custom commentary (optional)</span>
                 <input
@@ -1261,6 +1405,15 @@ export default function AdminPanel({
                               : getPlayerName(fielderId)
                             : 'Not specified'}
                         </strong>
+                      </>
+                    )}
+                    {(pitchZone || shotZone) && (
+                      <>
+                        <span>Zones:</span>
+                        <span>
+                          {pitchZone ? formatPitchZone(pitchZone) : '—'} /{' '}
+                          {shotZone ? formatShotZone(shotZone) : '—'}
+                        </span>
                       </>
                     )}
                     <span>IN:</span>
