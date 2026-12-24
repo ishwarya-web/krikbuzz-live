@@ -99,22 +99,41 @@ export default function HeatMapPanel({ deliveries = [], innings = [] }) {
   const [metric, setMetric] = useState('runs');
   const [selected, setSelected] = useState(null); // { kind: 'pitch' | 'shot', id }
 
+  const inningsNumById = useMemo(() => {
+    const map = new Map();
+    for (const inn of innings) {
+      if (inn?.id != null && inn?.innings_number != null) {
+        map.set(String(inn.id), Number(inn.innings_number));
+      }
+    }
+    return map;
+  }, [innings]);
+
+  const getInningsNumber = (d) => {
+    if (d?.innings_number != null) return Number(d.innings_number);
+    if (d?.innings_id != null && inningsNumById.has(String(d.innings_id))) {
+      return inningsNumById.get(String(d.innings_id));
+    }
+    return null;
+  };
+
   const inningsNumbers = useMemo(() => {
     const nums = new Set();
     for (const inn of innings) {
       if (inn?.innings_number != null) nums.add(Number(inn.innings_number));
     }
     for (const d of deliveries) {
-      if (d?.innings_number != null) nums.add(Number(d.innings_number));
+      const n = getInningsNumber(d);
+      if (n != null) nums.add(n);
     }
     return [...nums].sort((a, b) => a - b);
-  }, [innings, deliveries]);
+  }, [innings, deliveries, inningsNumById]);
 
   const { batters, bowlers } = useMemo(() => {
     const batMap = new Map();
     const bowlMap = new Map();
     for (const d of deliveries) {
-      if (inningsFilter !== 'all' && Number(d.innings_number) !== Number(inningsFilter)) {
+      if (inningsFilter !== 'all' && getInningsNumber(d) !== Number(inningsFilter)) {
         continue;
       }
       if (d.batsman_id && d.batsman_name) batMap.set(String(d.batsman_id), d.batsman_name);
@@ -124,18 +143,18 @@ export default function HeatMapPanel({ deliveries = [], innings = [] }) {
       batters: [...batMap.entries()].sort((a, b) => a[1].localeCompare(b[1])),
       bowlers: [...bowlMap.entries()].sort((a, b) => a[1].localeCompare(b[1])),
     };
-  }, [deliveries, inningsFilter]);
+  }, [deliveries, inningsFilter, inningsNumById]);
 
   const filtered = useMemo(() => {
     return deliveries.filter((d) => {
-      if (inningsFilter !== 'all' && Number(d.innings_number) !== Number(inningsFilter)) {
+      if (inningsFilter !== 'all' && getInningsNumber(d) !== Number(inningsFilter)) {
         return false;
       }
       if (batterFilter !== 'all' && String(d.batsman_id) !== batterFilter) return false;
       if (bowlerFilter !== 'all' && String(d.bowler_id) !== bowlerFilter) return false;
       return true;
     });
-  }, [deliveries, inningsFilter, batterFilter, bowlerFilter]);
+  }, [deliveries, inningsFilter, batterFilter, bowlerFilter, inningsNumById]);
 
   const { pitchMap, shotMap, pitchTagged, shotTagged, maxPitch, maxShot } = useMemo(() => {
     const pMap = new Map();
@@ -152,10 +171,13 @@ export default function HeatMapPanel({ deliveries = [], innings = [] }) {
       const isDot = Boolean(d.is_legal_ball) && bowlerRuns === 0;
       const isWkt = Boolean(d.is_wicket);
 
-      if (d.pitch_zone) {
+      const pZone = d.pitch_zone ? String(d.pitch_zone).trim().toLowerCase() : '';
+      const sZone = d.shot_zone ? String(d.shot_zone).trim().toLowerCase() : '';
+
+      if (pZone) {
         pCount += 1;
-        if (!pMap.has(d.pitch_zone)) pMap.set(d.pitch_zone, emptyBucket());
-        const b = pMap.get(d.pitch_zone);
+        if (!pMap.has(pZone)) pMap.set(pZone, emptyBucket());
+        const b = pMap.get(pZone);
         b.balls += 1;
         b.runs += bowlerRuns;
         if (batRuns === 4) b.fours += 1;
@@ -166,10 +188,10 @@ export default function HeatMapPanel({ deliveries = [], innings = [] }) {
         b.deliveries.push(d);
       }
 
-      if (d.shot_zone) {
+      if (sZone) {
         sCount += 1;
-        if (!sMap.has(d.shot_zone)) sMap.set(d.shot_zone, emptyBucket());
-        const b = sMap.get(d.shot_zone);
+        if (!sMap.has(sZone)) sMap.set(sZone, emptyBucket());
+        const b = sMap.get(sZone);
         b.balls += 1;
         b.runs += batRuns;
         if (batRuns === 4) b.fours += 1;
@@ -471,6 +493,7 @@ export default function HeatMapPanel({ deliveries = [], innings = [] }) {
                   <div key={d.id || d.seq} className="hm-detail-item">
                     <span className="hm-detail-ov">
                       {d.over_number}.{d.ball_in_over}
+                    </span>
                     <span className="hm-detail-txt">
                       <strong>{d.bowler_name}</strong> to <strong>{d.batsman_name}</strong>
                       {' — '}
