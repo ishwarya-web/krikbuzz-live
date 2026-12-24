@@ -8,6 +8,11 @@ import PlayingXIIntro from './components/PlayingXIIntro.jsx';
 import MatchCanvasFlash from './components/MatchCanvasFlash.jsx';
 import ScorecardPanel from './components/ScorecardPanel.jsx';
 import PlayerDrawer from './components/PlayerDrawer.jsx';
+import NotificationBell, {
+  loadNotifPrefs,
+  saveNotifPrefs,
+  sendMatchNotification,
+} from './components/NotificationBell.jsx';
 import HeatMapPanel from './components/HeatMapPanel.jsx';
 
 function mergeDeliveries(existing, incoming) {
@@ -54,6 +59,11 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('predictions');
   const [toast, setToast] = useState(null);
 
+  // Notifications
+  const [notifPrefs, setNotifPrefs] = useState(loadNotifPrefs);
+  const [notifHistory, setNotifHistory] = useState([]);
+  const [unreadAlerts, setUnreadAlerts] = useState(0);
+
   // Predictions
   const [predSummary, setPredSummary] = useState(null);
   const [myPreds, setMyPreds] = useState({ total_points: 0, predictions: [] });
@@ -77,6 +87,7 @@ export default function App() {
   const lastSeqRef = useRef('0');
   const toastTimerRef = useRef(null);
   const flashTimerRef = useRef(null);
+  const notifPrefsRef = useRef(notifPrefs);
 
   const currentLang = (i18n.resolvedLanguage || 'en').split('-')[0];
 
@@ -85,6 +96,37 @@ export default function App() {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setToast(null), 4000);
   }, []);
+
+  useEffect(() => {
+    notifPrefsRef.current = notifPrefs;
+    saveNotifPrefs(notifPrefs);
+  }, [notifPrefs]);
+
+  const pushAlert = useCallback(
+    (category, { title, body, tag, kind = 'info' }, force = false) => {
+      const prefs = notifPrefsRef.current;
+      if (!force && !prefs[category]) return;
+
+      const entry = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        title,
+        body,
+        kind,
+        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      };
+
+      setNotifHistory((prev) => [entry, ...prev].slice(0, 15));
+      setUnreadAlerts((c) => c + 1);
+      sendMatchNotification({ title, body, tag, kind, prefs });
+      if (force) showToast(`${title} — ${body}`, 'ok');
+    },
+    [showToast]
+  );
+
+  const pushAlertRef = useRef(pushAlert);
+  useEffect(() => {
+    pushAlertRef.current = pushAlert;
+  }, [pushAlert]);
 
   const triggerFlash = useCallback((payload) => {
     setFlash(payload);
@@ -353,6 +395,12 @@ export default function App() {
               subtitle: `${d.dismissed_player_name || d.batsman_name} (${String(d.wicket_type || 'out').replace(/_/g, ' ')})`,
               meta: `${d.bowler_name} • ${i18n.t('overWord')} ${d.over_number}.${d.ball_in_over}`,
             });
+            pushAlertRef.current?.('wickets', {
+              title: `WICKET! ${d.dismissed_player_name || d.batsman_name}`,
+              body: `${d.bowler_name} • ${String(d.wicket_type || 'out').replace(/_/g, ' ')} • ${s.batting_team_short} ${s.runs}/${s.wickets} (${s.overs})`,
+              tag: `ball-${s.match_id}-${d.seq}`,
+              kind: 'wicket',
+            });
           } else if (Number(d.runs_bat) === 6) {
             triggerFlash({
               id: `${d.seq}-${Date.now()}`,
@@ -365,6 +413,12 @@ export default function App() {
               }),
               meta: `${i18n.t('overWord')} ${d.over_number}.${d.ball_in_over} • ${s.batting_team_short} ${s.runs}/${s.wickets}`,
             });
+            pushAlertRef.current?.('boundaries', {
+              title: `SIX! ${d.batsman_name}`,
+              body: `Off ${d.bowler_name} • ${s.batting_team_short} ${s.runs}/${s.wickets} (${s.overs})`,
+              tag: `ball-${s.match_id}-${d.seq}`,
+              kind: 'six',
+            });
           } else if (Number(d.runs_bat) === 4) {
             triggerFlash({
               id: `${d.seq}-${Date.now()}`,
@@ -376,6 +430,12 @@ export default function App() {
                 bowler: d.bowler_name,
               }),
               meta: `${i18n.t('overWord')} ${d.over_number}.${d.ball_in_over} • ${s.batting_team_short} ${s.runs}/${s.wickets}`,
+            });
+            pushAlertRef.current?.('boundaries', {
+              title: `FOUR! ${d.batsman_name}`,
+              body: `Off ${d.bowler_name} • ${s.batting_team_short} ${s.runs}/${s.wickets} (${s.overs})`,
+              tag: `ball-${s.match_id}-${d.seq}`,
+              kind: 'four',
             });
           }
 
@@ -443,6 +503,14 @@ export default function App() {
 
         if (msg.type === 'over_complete') {
           loadPredictionPanels(selectedId);
+          pushAlertRef.current?.('overSummary', {
+            title: `Over ${msg.over_number} complete`,
+            body: msg.snapshot
+              ? `${msg.snapshot.batting_team_short} ${msg.snapshot.runs}/${msg.snapshot.wickets} (${msg.snapshot.overs})`
+              : 'Over finished',
+            tag: `over-${selectedId}-${msg.over_number}`,
+            kind: 'info',
+          });
         }
 
         if (msg.type === 'predictions_settled') {
@@ -454,9 +522,21 @@ export default function App() {
             'ok'
           );
           loadPredictionPanels(selectedId);
+          pushAlertRef.current?.('predictions', {
+            title: `Over ${msg.over_number} predictions settled`,
+            body: `Actual: ${msg.actual_runs} runs${msg.actual_wicket ? ' + Wicket' : ''}`,
+            tag: `pred-${selectedId}-${msg.over_number}`,
+            kind: 'info',
+          });
         }
 
         if (msg.type === 'match_status') {
+          pushAlertRef.current?.('matchStatus', {
+            title: `Match ${String(msg.status || 'update').toUpperCase()}`,
+            body: msg.status_text || 'Match status updated',
+            tag: `status-${selectedId}-${msg.status || 'update'}`,
+            kind: 'info',
+          });
           apiFetch(`/api/matches/${selectedId}`)
             .then((detail) => setMatchDetail(detail))
             .catch(() => {});
@@ -488,6 +568,12 @@ export default function App() {
 
         if (msg.type === 'over_summary') {
           setOverSummary(msg);
+          pushAlertRef.current?.('overSummary', {
+            title: `Over ${msg.over_number} summary (${msg.runs}r, ${msg.wickets}w)`,
+            body: msg.summary || 'AI over summary ready',
+            tag: `over-${selectedId}-${msg.over_number}`,
+            kind: 'info',
+          });
         }
       };
 
@@ -640,6 +726,27 @@ export default function App() {
             <option value="hi">हिंदी</option>
             <option value="te">తెలుగు</option>
           </select>
+
+          <NotificationBell
+            prefs={notifPrefs}
+            onChange={setNotifPrefs}
+            history={notifHistory}
+            unread={unreadAlerts}
+            onOpen={() => setUnreadAlerts(0)}
+            onClearHistory={() => setNotifHistory([])}
+            onTest={() =>
+              pushAlert(
+                'wickets',
+                {
+                  title: 'Test alert: Krikbuzz Live',
+                  body: 'Notifications and sound chime are wired up.',
+                  tag: 'krikbuzz-test',
+                  kind: 'six',
+                },
+                true
+              )
+            }
+          />
 
           <div className="user-bar">
             {user ? (
