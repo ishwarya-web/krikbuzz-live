@@ -34,8 +34,73 @@ function formatBallBadge(d) {
   return { label: String(d.runs_bat), cls: d.runs_bat === 0 ? 'ball-0' : 'ball-run' };
 }
 
+function FlipDigits({ value }) {
+  const str = String(value ?? 0);
+  const len = str.length;
+  return (
+    <span className="flip-group">
+      {str.split('').map((ch, idx) => {
+        const place = len - 1 - idx;
+        return (
+          <span key={`${place}-${ch}`} className="flip-plate flip-animate" aria-hidden="true">
+            {ch}
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
+function ThemeIcon({ theme }) {
+  if (theme === 'dark') {
+    return (
+      <svg
+        width="17"
+        height="17"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <circle cx="12" cy="12" r="4" />
+        <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+      </svg>
+    );
+  }
+  return (
+    <svg
+      width="17"
+      height="17"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+    </svg>
+  );
+}
+
 export default function App() {
   const { t, i18n } = useTranslation();
+
+  const [theme, setTheme] = useState(() => {
+    try {
+      const attr = document.documentElement.getAttribute('data-theme');
+      if (attr === 'dark' || attr === 'light') return attr;
+      const saved = localStorage.getItem('krikbuzz_theme');
+      if (saved === 'dark' || saved === 'light') return saved;
+    } catch {
+      // Ignore storage errors
+    }
+    return 'light';
+  });
 
   const [health, setHealth] = useState(null);
   const [wsStatus, setWsStatus] = useState('connecting');
@@ -90,6 +155,19 @@ export default function App() {
   const notifPrefsRef = useRef(notifPrefs);
 
   const currentLang = (i18n.resolvedLanguage || 'en').split('-')[0];
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    try {
+      localStorage.setItem('krikbuzz_theme', theme);
+    } catch {
+      // Ignore storage errors
+    }
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', theme === 'dark' ? '#f0a814' : '#ffb61e');
+    }
+  }, [theme]);
 
   const showToast = useCallback((message, kind = 'ok') => {
     setToast({ message, kind });
@@ -707,11 +785,60 @@ export default function App() {
     null;
   const recentStrip = deliveries.slice(0, 12).reverse();
 
+  // Pull live crease figures directly from scorecard when available (guards against stale match switch)
+  const activeScorecardInn = useMemo(() => {
+    if (!activeInnings || !activeMatch) return null;
+    if (scorecard?.match?.id && String(scorecard.match.id) !== String(activeMatch.id)) {
+      return null;
+    }
+    const scInns = scorecard?.innings || [];
+    return (
+      scInns.find((i) => Number(i.innings_number) === Number(activeInnings.innings_number)) || null
+    );
+  }, [scorecard, activeInnings, activeMatch]);
+
+  const strikerStats = useMemo(() => {
+    if (!activeScorecardInn || !activeInnings?.striker_id) return null;
+    return (
+      activeScorecardInn.batting?.find(
+        (b) => String(b.player_id) === String(activeInnings.striker_id)
+      ) || null
+    );
+  }, [activeScorecardInn, activeInnings?.striker_id]);
+
+  const nonStrikerStats = useMemo(() => {
+    if (!activeScorecardInn || !activeInnings?.non_striker_id) return null;
+    return (
+      activeScorecardInn.batting?.find(
+        (b) => String(b.player_id) === String(activeInnings.non_striker_id)
+      ) || null
+    );
+  }, [activeScorecardInn, activeInnings?.non_striker_id]);
+
+  const bowlerStats = useMemo(() => {
+    if (!activeScorecardInn || !activeInnings?.current_bowler_id) return null;
+    return (
+      activeScorecardInn.bowling?.find(
+        (bw) => String(bw.player_id) === String(activeInnings.current_bowler_id)
+      ) || null
+    );
+  }, [activeScorecardInn, activeInnings?.current_bowler_id]);
+
+  const wsLabel =
+    wsStatus === 'connected'
+      ? 'Live Feed'
+      : wsStatus === 'connecting'
+        ? 'Connecting'
+        : 'Reconnecting';
+
   return (
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
-          <span className="brand-dot" />
+          <span className="brand-mark" aria-hidden="true">
+            KB
+            <span className="brand-dot" />
+          </span>
           <h1>Krikbuzz Live</h1>
         </div>
 
@@ -726,6 +853,16 @@ export default function App() {
             <option value="hi">हिंदी</option>
             <option value="te">తెలుగు</option>
           </select>
+
+          <button
+            type="button"
+            className="theme-toggle-btn"
+            onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+          >
+            <ThemeIcon theme={theme} />
+          </button>
 
           <NotificationBell
             prefs={notifPrefs}
@@ -814,6 +951,13 @@ export default function App() {
                   <span className={`badge ${activeMatch.status}`}>
                     {t(`status.${activeMatch.status}`, { defaultValue: activeMatch.status })}
                   </span>
+                  <span
+                    className={`ws-pill ws-${wsStatus}`}
+                    title={health ? `API OK` : `Connection: ${wsStatus}`}
+                  >
+                    <span className="ws-dot" />
+                    {wsLabel}
+                  </span>
                   <button type="button" className="btn-replay" onClick={handleReplayIntro}>
                     {t('replayLineup')}
                   </button>
@@ -834,15 +978,34 @@ export default function App() {
 
               {activeInnings ? (
                 <div className="hero-score-box">
-                  <div className="hero-score">
-                    {activeInnings.batting_team_short} {activeInnings.runs}/{activeInnings.wickets}
+                  <div
+                    className="hero-score"
+                    aria-label={`${activeInnings.batting_team_short} ${activeInnings.runs} for ${activeInnings.wickets}`}
+                  >
+                    <span className="board-team-code" aria-hidden="true">
+                      {activeInnings.batting_team_short}
+                    </span>
+                    <span className="flip-score" aria-hidden="true">
+                      <FlipDigits value={activeInnings.runs} />
+                      <span className="flip-slash">/</span>
+                      <FlipDigits value={activeInnings.wickets} />
+                    </span>
                   </div>
-                  <div className="hero-meta">
-                    {activeInnings.overs} {t('ovShort')} • {t('rr')} {activeInnings.run_rate} •{' '}
-                    {t('extras')} {activeInnings.extras}
-                    {activeInnings.target_runs
-                      ? ` • ${t('target')} ${activeInnings.target_runs}`
-                      : ''}
+                  <div className="board-meta-chips">
+                    <span className="meta-chip">
+                      <strong>{activeInnings.overs}</strong> {t('ovShort')}
+                    </span>
+                    <span className="meta-chip">
+                      {t('rr')} <strong>{activeInnings.run_rate}</strong>
+                    </span>
+                    <span className="meta-chip">
+                      {t('extras')} <strong>{activeInnings.extras}</strong>
+                    </span>
+                    {activeInnings.target_runs ? (
+                      <span className="meta-chip">
+                        {t('target')} <strong>{activeInnings.target_runs}</strong>
+                      </span>
+                    ) : null}
                   </div>
                 </div>
               ) : (
@@ -853,49 +1016,72 @@ export default function App() {
             <p className="hero-status">{activeMatch.status_text}</p>
 
             {activeInnings && (
-              <div className="crease-bar">
-                <span>
-                  {t('striker')}:{' '}
-                  {activeInnings.striker_id ? (
-                    <button
-                      type="button"
-                      className="player-link"
-                      onClick={() => openPlayerDrawer(activeInnings.striker_id)}
-                    >
-                      {activeInnings.striker_name || '—'}
-                    </button>
-                  ) : (
-                    <strong>—</strong>
-                  )}
-                </span>
-                <span>
-                  {t('nonStriker')}:{' '}
-                  {activeInnings.non_striker_id ? (
-                    <button
-                      type="button"
-                      className="player-link"
-                      onClick={() => openPlayerDrawer(activeInnings.non_striker_id)}
-                    >
-                      {activeInnings.non_striker_name || '—'}
-                    </button>
-                  ) : (
-                    <strong>—</strong>
-                  )}
-                </span>
-                <span>
-                  {t('bowler')}:{' '}
-                  {activeInnings.current_bowler_id ? (
-                    <button
-                      type="button"
-                      className="player-link"
-                      onClick={() => openPlayerDrawer(activeInnings.current_bowler_id)}
-                    >
-                      {activeInnings.current_bowler_name || '—'}
-                    </button>
-                  ) : (
-                    <strong>—</strong>
-                  )}
-                </span>
+              <div className="crease-grid">
+                <div className="crease-cell is-striker">
+                  <span className="crease-label">{t('striker')} *</span>
+                  <div className="crease-val-row">
+                    {activeInnings.striker_id ? (
+                      <button
+                        type="button"
+                        className="player-link"
+                        onClick={() => openPlayerDrawer(activeInnings.striker_id)}
+                      >
+                        {activeInnings.striker_name || '—'}
+                      </button>
+                    ) : (
+                      <strong>—</strong>
+                    )}
+                    {strikerStats && (
+                      <span className="crease-stat">
+                        {strikerStats.runs} ({strikerStats.balls})
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="crease-cell">
+                  <span className="crease-label">{t('nonStriker')}</span>
+                  <div className="crease-val-row">
+                    {activeInnings.non_striker_id ? (
+                      <button
+                        type="button"
+                        className="player-link"
+                        onClick={() => openPlayerDrawer(activeInnings.non_striker_id)}
+                      >
+                        {activeInnings.non_striker_name || '—'}
+                      </button>
+                    ) : (
+                      <strong>—</strong>
+                    )}
+                    {nonStrikerStats && (
+                      <span className="crease-stat">
+                        {nonStrikerStats.runs} ({nonStrikerStats.balls})
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="crease-cell">
+                  <span className="crease-label">{t('bowler')}</span>
+                  <div className="crease-val-row">
+                    {activeInnings.current_bowler_id ? (
+                      <button
+                        type="button"
+                        className="player-link"
+                        onClick={() => openPlayerDrawer(activeInnings.current_bowler_id)}
+                      >
+                        {activeInnings.current_bowler_name || '—'}
+                      </button>
+                    ) : (
+                      <strong>—</strong>
+                    )}
+                    {bowlerStats && (
+                      <span className="crease-stat">
+                        {bowlerStats.wickets}-{bowlerStats.runs_conceded} ({bowlerStats.overs})
+                      </span>
+                    )}
+                  </div>
+                </div>
               </div>
             )}
 
@@ -962,19 +1148,22 @@ export default function App() {
               {mainTab === 'feed' && (
                 <>
                   {recentStrip.length > 0 && (
-                    <div className="recent-balls">
-                      {recentStrip.map((d) => {
-                        const b = formatBallBadge(d);
-                        return (
-                          <span
-                            key={d.seq}
-                            className={`ball-chip ${b.cls}`}
-                            title={`${t('overWord')} ${d.over_number}.${d.ball_in_over}: ${d.commentary}`}
-                          >
-                            {b.label}
-                          </span>
-                        );
-                      })}
+                    <div className="recent-balls-bar">
+                      <span className="recent-label">Recent</span>
+                      <div className="recent-balls">
+                        {recentStrip.map((d) => {
+                          const b = formatBallBadge(d);
+                          return (
+                            <span
+                              key={d.seq}
+                              className={`ball-chip ${b.cls}`}
+                              title={`${t('overWord')} ${d.over_number}.${d.ball_in_over}: ${d.commentary}`}
+                            >
+                              {b.label}
+                            </span>
+                          );
+                        })}
+                      </div>
                     </div>
                   )}
 
@@ -1301,7 +1490,7 @@ export default function App() {
               {activeTab === 'qa' && (
                 <div className="panel-stack">
                   <form onSubmit={handleQaSubmit} className="sub-card stack-form">
-                    <div className="segment-row" style={{ marginBottom: 4 }}>
+                    <div className="segment-row">
                       <button
                         type="button"
                         className={`segment-btn ${qaType === 'ask_match' ? 'active' : ''}`}

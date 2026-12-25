@@ -127,7 +127,7 @@ export default function PlayerDrawer({ drawer, onClose, onSelectPlayer, onSelect
                     <div className="profile-meta">
                       <button
                         type="button"
-                        className="btn-chip ok"
+                        className="profile-team-btn"
                         onClick={() => onSelectTeam(p.team_id)}
                       >
                         {p.team_name} ({p.team_short_name})
@@ -190,7 +190,7 @@ export default function PlayerDrawer({ drawer, onClose, onSelectPlayer, onSelect
 
                 <button
                   type="button"
-                  className="btn-secondary"
+                  className="btn-primary"
                   onClick={() => onSelectTeam(p.team_id)}
                 >
                   Browse Full {p.team_name} Squad

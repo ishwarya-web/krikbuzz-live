@@ -14,7 +14,8 @@ function ManhattanChart({ overs, teamShort }) {
   const plotW = svgW - padLeft - padRight;
   const plotH = svgH - padTop - padBottom;
 
-  const rawMax = Math.max(6, ...overs.map((o) => Number(o.runs) || 0));
+  const peakRuns = Math.max(...overs.map((o) => Number(o.runs) || 0));
+  const rawMax = Math.max(6, peakRuns);
   const yMax = Math.ceil(rawMax / 2) * 2;
   const midVal = Math.round(yMax / 2);
 
@@ -31,6 +32,7 @@ function ManhattanChart({ overs, teamShort }) {
         <div className="chart-legend">
           <span className="legend-dot bar" /> Runs
           <span className="legend-dot wkt" /> Wicket
+          <span className="chart-peak-pill">Peak: {peakRuns}</span>
         </div>
       </div>
       <svg
@@ -80,14 +82,14 @@ function ManhattanChart({ overs, teamShort }) {
                 </title>
               </rect>
 
-              {runs > 0 && (
+              {runs > 0 && wkts === 0 && (
                 <text
                   x={cx}
-                  y={wkts > 0 ? Math.max(12, y - 4) : Math.max(12, y - 5)}
+                  y={Math.max(12, y - 5)}
                   textAnchor="middle"
                   className="chart-val-text"
                 >
-                  {wkts > 0 ? '' : runs}
+                  {runs}
                 </text>
               )}
 
@@ -164,8 +166,8 @@ export default function ScorecardPanel({ scorecard, onSelectPlayer, onSelectTeam
         </div>
       )}
 
-      <div className="sub-card">
-        <div className="sub-head">
+      <div className="sub-card sc-innings-card">
+        <div className="sc-head-bar">
           <h4>
             <button
               type="button"
@@ -176,80 +178,88 @@ export default function ScorecardPanel({ scorecard, onSelectPlayer, onSelectTeam
             </button>{' '}
             Innings
           </h4>
-          <span className="pill ok">
-            {inn.runs}/{inn.wickets} ({inn.overs} ov • RR {inn.run_rate})
+          <span className="sc-score-pill">
+            <span className="sc-score-main">
+              {inn.runs}/{inn.wickets}
+            </span>
+            <span className="sc-score-meta">
+              {inn.overs} ov • RR {inn.run_rate}
+            </span>
           </span>
         </div>
 
-        <div className="table-scroll">
-          <table className="sc-table">
-            <thead>
-              <tr>
-                <th>Batter</th>
-                <th>Dismissal</th>
-                <th className="num">R</th>
-                <th className="num">B</th>
-                <th className="num">4s</th>
-                <th className="num">6s</th>
-                <th className="num">SR</th>
-              </tr>
-            </thead>
-            <tbody>
-              {inn.batting.map((b) => (
-                <tr key={b.player_id} className={b.is_at_crease ? 'row-active' : ''}>
-                  <td className="batter-cell">
-                    <button
-                      type="button"
-                      className="player-link"
-                      onClick={() => onSelectPlayer(b.player_id)}
-                    >
-                      {b.name}
-                      {b.is_on_strike ? ' *' : ''}
-                    </button>
-                    {b.is_captain && <span className="mini-tag c">C</span>}
-                    {b.is_wicket_keeper && <span className="mini-tag wk">WK</span>}
-                  </td>
-                  <td className="dismissal-cell">{b.dismissal_text}</td>
-                  <td className="num strong">{b.runs}</td>
-                  <td className="num">{b.balls}</td>
-                  <td className="num">{b.fours}</td>
-                  <td className="num">{b.sixes}</td>
-                  <td className="num">{b.strike_rate}</td>
+        <div className="sc-innings-body">
+          <div className="table-scroll">
+            <table className="sc-table">
+              <thead>
+                <tr>
+                  <th>Batter</th>
+                  <th>Dismissal</th>
+                  <th className="num">R</th>
+                  <th className="num">B</th>
+                  <th className="num">4s</th>
+                  <th className="num">6s</th>
+                  <th className="num">SR</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-
-        <div className="sc-summary-row">
-          <span>
-            <strong>Extras:</strong> {inn.extras.total}
-            {extrasParts.length > 0 ? ` (${extrasParts.join(', ')})` : ''}
-          </span>
-          <span>
-            <strong>Total:</strong> {inn.runs}/{inn.wickets} ({inn.overs} ov, RR {inn.run_rate})
-          </span>
-        </div>
-
-        {inn.did_not_bat?.length > 0 && (
-          <div className="dnb-block">
-            <span className="dnb-label">Did not bat:</span>
-            <div className="dnb-chips">
-              {inn.did_not_bat.map((p) => (
-                <button
-                  key={p.player_id}
-                  type="button"
-                  className="dnb-chip"
-                  onClick={() => onSelectPlayer(p.player_id)}
-                >
-                  {p.name}
-                  {p.is_captain ? ' (C)' : ''}
-                  {p.is_wicket_keeper ? ' (WK)' : ''}
-                </button>
-              ))}
-            </div>
+              </thead>
+              <tbody>
+                {inn.batting.map((b) => (
+                  <tr key={b.player_id} className={b.is_at_crease ? 'row-active' : ''}>
+                    <td className="batter-cell">
+                      {b.is_at_crease && <span className="crease-dot" aria-hidden="true" />}
+                      <button
+                        type="button"
+                        className="player-link"
+                        onClick={() => onSelectPlayer(b.player_id)}
+                      >
+                        {b.name}
+                        {b.is_on_strike ? ' *' : ''}
+                      </button>
+                      {b.is_captain && <span className="mini-tag c">C</span>}
+                      {b.is_wicket_keeper && <span className="mini-tag wk">WK</span>}
+                    </td>
+                    <td className="dismissal-cell">{b.dismissal_text}</td>
+                    <td className="num strong">{b.runs}</td>
+                    <td className="num">{b.balls}</td>
+                    <td className="num">{b.fours}</td>
+                    <td className="num">{b.sixes}</td>
+                    <td className="num">{b.strike_rate}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-        )}
+
+          <div className="sc-summary-row">
+            <span>
+              <strong>Extras:</strong> {inn.extras.total}
+              {extrasParts.length > 0 ? ` (${extrasParts.join(', ')})` : ''}
+            </span>
+            <span>
+              <strong>Total:</strong> {inn.runs}/{inn.wickets} ({inn.overs} ov, RR {inn.run_rate})
+            </span>
+          </div>
+
+          {inn.did_not_bat?.length > 0 && (
+            <div className="dnb-block">
+              <span className="dnb-label">Did not bat:</span>
+              <div className="dnb-chips">
+                {inn.did_not_bat.map((p) => (
+                  <button
+                    key={p.player_id}
+                    type="button"
+                    className="dnb-chip"
+                    onClick={() => onSelectPlayer(p.player_id)}
+                  >
+                    {p.name}
+                    {p.is_captain ? ' (C)' : ''}
+                    {p.is_wicket_keeper ? ' (WK)' : ''}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
       {inn.fall_of_wickets?.length > 0 && (
@@ -263,9 +273,9 @@ export default function ScorecardPanel({ scorecard, onSelectPlayer, onSelectTeam
                 className="fow-chip"
                 onClick={() => onSelectPlayer(fw.player_id)}
               >
-                <strong>
+                <span className="fow-num">
                   {fw.wicket_number}-{fw.score}
-                </strong>{' '}
+                </span>
                 ({fw.player_name}, {fw.over} ov)
               </button>
             ))}
@@ -321,7 +331,9 @@ export default function ScorecardPanel({ scorecard, onSelectPlayer, onSelectTeam
                     <td className="num">{bw.overs}</td>
                     <td className="num">{bw.maidens}</td>
                     <td className="num">{bw.runs_conceded}</td>
-                    <td className="num strong">{bw.wickets}</td>
+                    <td className={`num strong ${bw.wickets > 0 ? 'sc-wkt-col' : ''}`}>
+                      {bw.wickets}
+                    </td>
                     <td className="num">{bw.economy}</td>
                     <td className="num">{bw.dots}</td>
                     <td className="num">{bw.wides}</td>
