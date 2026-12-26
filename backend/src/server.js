@@ -10,6 +10,7 @@ import { connectRedis, redis } from './db/redis.js';
 import { authRouter } from './routes/auth.js';
 import { teamsRouter } from './routes/teams.js';
 import { playersRouter } from './routes/players.js';
+import { liveRouter } from './demo/live.js';
 import { demoRouter } from './routes/demo.js';
 import { matchesRouter } from './routes/matches.js';
 import { adminRouter } from './routes/admin.js';
@@ -48,6 +49,7 @@ app.get('/api/health', async (_req, res) => {
 app.use('/api/auth', authRouter);
 app.use('/api/teams', teamsRouter);
 app.use('/api/players', playersRouter);
+app.use('/api/matches/demo', liveRouter); // must stay before demoRouter
 app.use('/api/matches/demo', demoRouter);
 app.use('/api/matches', matchesRouter);
 app.use('/api/matches', predictionsRouter);

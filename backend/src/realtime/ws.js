@@ -1,7 +1,8 @@
 import { WebSocketServer } from 'ws';
 import { pool } from '../db/pool.js';
 import { redis } from '../db/redis.js';
-import { demoSim, DEMO_MATCH_ID } from '../demo/ballSimulator.js';
+import { DEMO_MATCH_ID, demoSim } from '../demo/ballSimulator.js';
+import { initLive, recordBall, ballsSince } from '../demo/live.js';
 
 const rooms = new Map();
 let subscriber = null;
@@ -57,11 +58,14 @@ export function broadcastToRoom(matchId, payload) {
   const set = rooms.get(String(matchId));
   if (!set || set.size === 0) return;
 
-  const serialized = JSON.stringify(payload);
+  // admin-scored matches publish 'delivery'; clients get 'ball' with an integer seq
+  const msg = payload.type === 'delivery'
+    ? { ...payload.delivery, ...payload, type: 'ball', seq: Number(payload.delivery.seq) }
+    : payload;
+  const serialized = JSON.stringify(msg);
   for (const client of set) {
-    if (client.readyState === client.OPEN) {
-      client.send(serialized);
-    }
+    if (client.buffer) client.buffer.push(msg); // replay in progress
+    else if (client.readyState === client.OPEN) client.send(serialized);
   }
 }
 
@@ -97,62 +101,31 @@ export async function cacheMatchSnapshot(matchId, snapshot) {
   }
 }
 
-async function sendCatchup(ws, matchId, sinceSeq) {
-  if (String(matchId) === DEMO_MATCH_ID) {
-    const deliveries = demoSim.getDeliveries(sinceSeq, 100);
-    if (deliveries.length > 0) {
-      sendJson(ws, {
-        type: 'catchup',
-        match_id: DEMO_MATCH_ID,
-        since_seq: String(sinceSeq),
-        deliveries,
-      });
+async function joinWithReplay(ws, matchId, since) {
+  ws.buffer = [];
+  addToRoom(ws, matchId);
+  let last = since === null ? 0 : Number(since);
+  try {
+    if (since !== null) {
+      let balls;
+      if (matchId === DEMO_MATCH_ID) balls = await ballsSince(last);
+      else {
+        const { rows } = await pool.query(
+          `SELECT d.*, p.name AS batsman_name, b.name AS bowler_name, i.innings_number
+           FROM deliveries d JOIN innings i ON i.id = d.innings_id
+           JOIN players p ON p.id = d.batsman_id JOIN players b ON b.id = d.bowler_id
+           WHERE d.match_id = $1 AND d.seq > $2 ORDER BY d.seq`, [matchId, last]);
+        balls = rows.map((d) => ({ ...d, type: 'ball', seq: Number(d.seq), delivery: d }));
+      }
+      for (const ball of balls) {
+        sendJson(ws, ball);
+        last = ball.seq;
+      }
     }
-    return;
-  }
-
-  const { rows: deliveries } = await pool.query(
-    `SELECT
-       d.id,
-       d.seq,
-       d.innings_id,
-       i.innings_number,
-       d.over_number,
-       d.ball_in_over,
-       d.batsman_id,
-       bat.name AS batsman_name,
-       d.bowler_id,
-       bowl.name AS bowler_name,
-       d.runs_bat,
-       d.extras,
-       d.extra_type,
-       d.is_legal_ball,
-       d.is_wicket,
-       d.wicket_type,
-       d.dismissed_player_id,
-       dp.name AS dismissed_player_name,
-       d.pitch_zone,
-       d.shot_zone,
-       d.commentary,
-       d.created_at
-     FROM deliveries d
-     JOIN innings i ON i.id = d.innings_id
-     JOIN players bat ON bat.id = d.batsman_id
-     JOIN players bowl ON bowl.id = d.bowler_id
-     LEFT JOIN players dp ON dp.id = d.dismissed_player_id
-     WHERE d.match_id = $1 AND d.seq > $2
-     ORDER BY d.seq ASC
-     LIMIT 100`,
-    [String(matchId), String(sinceSeq)]
-  );
-
-  if (deliveries.length > 0) {
-    sendJson(ws, {
-      type: 'catchup',
-      match_id: String(matchId),
-      since_seq: String(sinceSeq),
-      deliveries,
-    });
+  } finally {
+    // then release live messages, skipping balls already replayed
+    for (const msg of ws.buffer) if (msg.type !== 'ball' || msg.seq > last) sendJson(ws, msg);
+    ws.buffer = null;
   }
 }
 
@@ -183,17 +156,13 @@ export async function initWebSocket(server) {
 
   wss = new WebSocketServer({ server, path: '/ws' });
 
-  // Uses broadcastToRoom directly to avoid burning Upstash Redis commands every 2.5s.
-  // If you later run multiple backend instances, swap broadcastToRoom -> publishMatchEvent on a single leader node.
+  await initLive(broadcastToRoom);
   demoSim.setBroadcast((matchId, event) => {
-    broadcastToRoom(matchId, {
-      ...event,
-      match_id: String(matchId),
-      ts: new Date().toISOString(),
-    });
+    if (event.type === 'delivery') recordBall(event);
+    else broadcastToRoom(matchId, { ...event, match_id: String(matchId), ts: new Date().toISOString() });
   });
 
-  wss.on('connection', (ws) => {
+  wss.on('connection', (ws, req) => {
     ws.isAlive = true;
     ws.subscriptions = new Set();
 
@@ -206,6 +175,14 @@ export async function initWebSocket(server) {
       message: 'Connected to Krikbuzz Live WebSocket',
       ts: new Date().toISOString(),
     });
+
+    const query = new URL(req.url, 'http://localhost').searchParams;
+    const matchId = query.get('matchId');
+    if (matchId && isValidId(matchId)) {
+      const since = query.get('since');
+      joinWithReplay(ws, matchId, /^\d+$/.test(since ?? '') ? since : null)
+        .catch((err) => console.error('Replay failed:', err.message));
+    }
 
     ws.on('message', async (raw) => {
       let msg;
@@ -224,16 +201,9 @@ export async function initWebSocket(server) {
           return sendJson(ws, { type: 'error', error: 'Invalid matchId' });
         }
         const matchId = String(msg.matchId);
-        addToRoom(ws, matchId);
         sendJson(ws, { type: 'subscribed', match_id: matchId });
-
-        if (msg.sinceSeq !== undefined && /^\d+$/.test(String(msg.sinceSeq))) {
-          try {
-            await sendCatchup(ws, matchId, msg.sinceSeq);
-          } catch (err) {
-            console.error('Catchup failed:', err.message);
-          }
-        }
+        const since = /^\d+$/.test(String(msg.sinceSeq)) ? msg.sinceSeq : null;
+        await joinWithReplay(ws, matchId, since).catch((err) => console.error('Replay failed:', err.message));
         return;
       }
 

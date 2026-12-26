@@ -17,7 +17,7 @@ function sanitizeUser(user) {
 }
 
 // POST /api/auth/register
-authRouter.post('/register', async (req, res, next) => {
+authRouter.post(['/signup', '/register'], async (req, res, next) => {
   try {
     const name = String(req.body?.name || '').trim();
     const email = String(req.body?.email || '').trim().toLowerCase();

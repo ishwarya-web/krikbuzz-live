@@ -304,6 +304,17 @@ matchesRouter.get('/:id/deliveries', async (req, res, next) => {
 });
 
 // GET /api/matches/:id/lineups
+matchesRouter.get('/:id/balls', async (req, res, next) => {
+  try {
+    const since = String(req.query.since ?? '0');
+    if (!/^\d+$/.test(req.params.id) || !/^\d+$/.test(since)) return res.status(400).json({ error: 'Invalid id or since' });
+    const { rows } = await pool.query('SELECT * FROM deliveries WHERE match_id = $1 AND seq > $2 ORDER BY seq', [req.params.id, since]);
+    res.json({ balls: rows.map((d) => ({ ...d, type: 'ball', seq: Number(d.seq) })) });
+  } catch (err) {
+    next(err);
+  }
+});
+
 matchesRouter.get('/:id/lineups', async (req, res, next) => {
   try {
     const matchId = parseId(req.params.id);

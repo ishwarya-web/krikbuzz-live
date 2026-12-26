@@ -371,6 +371,7 @@ export class DemoBallSimulator {
 
   _initMatch() {
     this.matchLoop += 1;
+    this.startSeq = this.seq;
     const swapSides = this.matchLoop % 2 === 0;
     const firstBat = swapSides ? this.teamB : this.teamA;
     const firstBowl = swapSides ? this.teamA : this.teamB;
