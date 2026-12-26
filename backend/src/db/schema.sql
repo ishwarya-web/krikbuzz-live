@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS players (
 CREATE TABLE IF NOT EXISTS matches (
   id BIGSERIAL PRIMARY KEY,
   title VARCHAR(180) NOT NULL,
-  format VARCHAR(10) NOT NULL DEFAULT 'T20' CHECK (format IN ('T20', 'ODI', 'TEST')),
+  format VARCHAR(10) NOT NULL DEFAULT 'T20' CHECK (format IN ('T20', 'T10', 'ODI', 'TEST')),
   venue VARCHAR(180) NOT NULL,
   team_a_id BIGINT NOT NULL REFERENCES teams(id),
   team_b_id BIGINT NOT NULL REFERENCES teams(id),
@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS deliveries (
   is_wicket BOOLEAN NOT NULL DEFAULT FALSE,
   wicket_type VARCHAR(30),
   dismissed_player_id BIGINT REFERENCES players(id),
+  fielder_id BIGINT REFERENCES players(id),
   pitch_zone TEXT,
   shot_zone TEXT,
   commentary TEXT NOT NULL,

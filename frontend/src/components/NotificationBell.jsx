@@ -4,6 +4,7 @@ const STORAGE_KEY = 'krikbuzz_notif_prefs';
 
 export const DEFAULT_NOTIF_PREFS = {
   enabled: false,
+  flashPopups: false,
   sound: true,
   wickets: true,
   boundaries: true,
@@ -16,7 +17,12 @@ export function loadNotifPrefs() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_NOTIF_PREFS;
-    return { ...DEFAULT_NOTIF_PREFS, ...JSON.parse(raw) };
+    const parsed = JSON.parse(raw);
+    return {
+      ...DEFAULT_NOTIF_PREFS,
+      ...parsed,
+      flashPopups: Boolean(parsed?.flashPopups),
+    };
   } catch {
     return DEFAULT_NOTIF_PREFS;
   }
@@ -107,6 +113,7 @@ export function sendMatchNotification({ title, body, tag, kind = 'info', prefs }
 }
 
 const TOGGLES = [
+  { key: 'flashPopups', label: 'Screen pop-ups (4s, 6s & W)' },
   { key: 'wickets', label: 'Wickets (W)' },
   { key: 'boundaries', label: 'Boundaries (4s & 6s)' },
   { key: 'overSummary', label: 'Over complete & summary' },

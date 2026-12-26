@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { apiFetch } from '../api.js';
 import FieldMapEditor from './FieldMapEditor.jsx';
 
@@ -31,33 +32,46 @@ const SHOT_ZONES = [
   { id: 'third_man', label: 'Third Man' },
 ];
 
-function formatPitchZone(zoneId) {
+const WICKET_LABELS = {
+  caught: 'Caught',
+  bowled: 'Bowled',
+  lbw: 'LBW',
+  run_out: 'Run Out',
+  stumped: 'Stumped',
+  hit_wicket: 'Hit Wicket',
+};
+
+function getPitchLengthLabel(t, len) {
+  return t(`admin.pitchLength.${len.id}`, len.label);
+}
+
+function getPitchLineLabel(t, line) {
+  return t(`admin.pitchLine.${line.id}`, line.label);
+}
+
+function formatPitchZone(zoneId, t) {
   if (!zoneId) return '';
   for (const len of PITCH_LENGTHS) {
     if (zoneId.startsWith(`${len.id}_`)) {
       const lineId = zoneId.slice(len.id.length + 1);
       const line = PITCH_LINES.find((l) => l.id === lineId);
-      return `${len.label} ${line ? line.label : lineId}`;
+      const lenLbl = getPitchLengthLabel(t, len);
+      const lineLbl = line ? getPitchLineLabel(t, line) : lineId;
+      return `${lenLbl} ${lineLbl}`;
     }
   }
   return zoneId;
 }
 
-function formatShotZone(zoneId) {
+function formatShotZone(zoneId, t) {
   if (!zoneId) return '';
-  return SHOT_ZONES.find((z) => z.id === zoneId)?.label || zoneId;
+  const zone = SHOT_ZONES.find((z) => z.id === zoneId);
+  return zone ? t(`admin.shotZone.${zone.id}`, zone.label) : zoneId;
 }
 
-function formatWicketLabel(type) {
-  const labels = {
-    caught: 'Caught',
-    bowled: 'Bowled',
-    lbw: 'LBW',
-    run_out: 'Run Out',
-    stumped: 'Stumped',
-    hit_wicket: 'Hit Wicket',
-  };
-  return labels[type] || type;
+function formatWicketLabel(type, t) {
+  const fallback = WICKET_LABELS[type] || type;
+  return t(`admin.wicketType.${type}`, fallback);
 }
 
 export default function AdminPanel({
@@ -74,6 +88,7 @@ export default function AdminPanel({
   onMatchCreated,
   onToast,
 }) {
+  const { t } = useTranslation();
   const [section, setSection] = useState('scorer');
 
   const activeInnings =
@@ -216,7 +231,11 @@ export default function AdminPanel({
   const [useAi, setUseAi] = useState(true);
   const [pendingConfirm, setPendingConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [formError, setFormError] = useState('');
+  const [formErrors, setFormErrors] = useState({});
+
+  const setFieldError = useCallback((scope, message) => {
+    setFormErrors((prev) => ({ ...prev, [scope]: message }));
+  }, []);
 
   // Match status state
   const [statusVal, setStatusVal] = useState(match.status);
@@ -281,11 +300,14 @@ export default function AdminPanel({
       list.push({
         id,
         name: getPlayerName(id),
-        tag: id === strikerId ? 'Striker' : 'Non-striker',
+        tag:
+          id === strikerId
+            ? t('admin.role.striker', 'Striker')
+            : t('admin.role.nonStriker', 'Non-striker'),
       });
     }
     return list;
-  }, [wicketType, strikerId, nonStrikerId, dismissedIdSet, getPlayerName]);
+  }, [wicketType, strikerId, nonStrikerId, dismissedIdSet, getPlayerName, t]);
 
   // Only Playing XI batters who are not dismissed and not at the crease
   const eligibleNewBatters = useMemo(() => {
@@ -301,28 +323,57 @@ export default function AdminPanel({
 
     for (const dup of duplicateDismissals) {
       issues.push(
-        `${dup.name} is recorded as out ${dup.events.length} times (${dup.events.join(', ')}). A batter cannot be dismissed twice.`
+        t('admin.integrity.duplicateDismissal', {
+          name: dup.name,
+          count: dup.events.length,
+          events: dup.events.join(', '),
+          defaultValue:
+            '{{name}} is recorded as out {{count}} times ({{events}}). A batter cannot be dismissed twice.',
+        })
       );
     }
 
     if (!isAllOutAlready) {
       if (!strikerId) {
-        issues.push('Striker is missing on the crease — cannot record a delivery.');
+        issues.push(
+          t(
+            'admin.integrity.missingStriker',
+            'Striker is missing on the crease — cannot record a delivery.'
+          )
+        );
       }
       if (!nonStrikerId) {
         issues.push(
-          `Non-striker is missing on the crease while only ${currentWickets} wicket(s) have fallen.`
+          t('admin.integrity.missingNonStriker', {
+            wickets: currentWickets,
+            defaultValue:
+              'Non-striker is missing on the crease while only {{wickets}} wicket(s) have fallen.',
+          })
         );
       }
       if (strikerId && nonStrikerId && strikerId === nonStrikerId) {
-        issues.push('Striker and non-striker are set to the same player.');
+        issues.push(
+          t(
+            'admin.integrity.sameBatters',
+            'Striker and non-striker are set to the same player.'
+          )
+        );
       }
       if (strikerId && dismissedIdSet.has(strikerId)) {
-        issues.push(`Striker (${getPlayerName(strikerId)}) is already out and cannot bat again.`);
+        issues.push(
+          t('admin.integrity.strikerOut', {
+            name: getPlayerName(strikerId),
+            defaultValue: 'Striker ({{name}}) is already out and cannot bat again.',
+          })
+        );
       }
       if (nonStrikerId && dismissedIdSet.has(nonStrikerId)) {
         issues.push(
-          `Non-striker (${getPlayerName(nonStrikerId)}) is already out and cannot remain on the crease.`
+          t('admin.integrity.nonStrikerOut', {
+            name: getPlayerName(nonStrikerId),
+            defaultValue:
+              'Non-striker ({{name}}) is already out and cannot remain on the crease.',
+          })
         );
       }
     }
@@ -335,7 +386,15 @@ export default function AdminPanel({
       const accounted = currentWickets + activeIds.size + dnbCount;
       if (!isAllOutAlready && accounted !== xiSize) {
         issues.push(
-          `Lineup count mismatch: ${currentWickets} wicket(s) + ${activeIds.size} at crease + ${dnbCount} did not bat = ${accounted} (expected ${xiSize}).`
+          t('admin.integrity.lineupMismatch', {
+            wickets: currentWickets,
+            crease: activeIds.size,
+            dnb: dnbCount,
+            accounted,
+            expected: xiSize,
+            defaultValue:
+              'Lineup count mismatch: {{wickets}} wicket(s) + {{crease}} at crease + {{dnb}} did not bat = {{accounted}} (expected {{expected}}).',
+          })
         );
       }
     }
@@ -352,6 +411,7 @@ export default function AdminPanel({
     dismissedIdSet,
     xiSize,
     getPlayerName,
+    t,
   ]);
 
   // Pre-submit checks for the current form input
@@ -360,26 +420,50 @@ export default function AdminPanel({
     const errs = [];
 
     if (!bowlerId || !bowlingLineupPlayers.some((p) => p.id === bowlerId)) {
-      errs.push('Select a bowler from the bowling team Playing XI.');
+      errs.push(
+        t('admin.validation.bowler', 'Select a bowler from the bowling team Playing XI.')
+      );
     }
 
     if (isWicket) {
       if (!allowedWicketTypes.includes(wicketType)) {
-        errs.push(`"${formatWicketLabel(wicketType)}" is not valid on a ${extraType.replace('_', ' ')}.`);
+        errs.push(
+          t('admin.validation.invalidDismissalForExtra', {
+            wicket: formatWicketLabel(wicketType, t),
+            extra: extraType.replace('_', ' '),
+            defaultValue: '"{{wicket}}" is not valid on a {{extra}}.',
+          })
+        );
       }
 
       if (!dismissedId) {
-        errs.push('No valid active batter available to dismiss.');
+        errs.push(
+          t('admin.validation.noOutBatter', 'No valid active batter available to dismiss.')
+        );
       } else {
         if (dismissedIdSet.has(dismissedId)) {
-          errs.push(`${getPlayerName(dismissedId)} is already out and cannot be dismissed again.`);
+          errs.push(
+            t('admin.validation.alreadyOut', {
+              name: getPlayerName(dismissedId),
+              defaultValue: '{{name}} is already out and cannot be dismissed again.',
+            })
+          );
         }
         if (dismissedId !== strikerId && dismissedId !== nonStrikerId) {
-          errs.push('Out batter must be currently at the crease.');
+          errs.push(
+            t(
+              'admin.validation.batterNotOnCrease',
+              'Out batter must be currently at the crease.'
+            )
+          );
         }
         if (wicketType !== 'run_out' && dismissedId !== strikerId) {
           errs.push(
-            `Only the striker can be dismissed by "${formatWicketLabel(wicketType)}". Choose Run Out if the non-striker is out.`
+            t('admin.validation.strikerOnlyDismissal', {
+              wicket: formatWicketLabel(wicketType, t),
+              defaultValue:
+                'Only the striker can be dismissed by "{{wicket}}". Choose Run Out if the non-striker is out.',
+            })
           );
         }
       }
@@ -387,28 +471,61 @@ export default function AdminPanel({
       if (wicketType === 'caught' || wicketType === 'stumped') {
         if (!fielderId) {
           errs.push(
-            `Select the bowling-team fielder who took the ${wicketType === 'caught' ? 'catch' : 'stumping'}.`
+            wicketType === 'caught'
+              ? t(
+                  'admin.validation.catcherRequired',
+                  'Select the bowling-team fielder who took the catch.'
+                )
+              : t(
+                  'admin.validation.stumperRequired',
+                  'Select the bowling-team fielder who took the stumping.'
+                )
           );
         } else if (!bowlingLineupPlayers.some((p) => p.id === fielderId)) {
-          errs.push('Selected fielder must belong to the bowling team Playing XI.');
+          errs.push(
+            t(
+              'admin.validation.fielderTeam',
+              'Selected fielder must belong to the bowling team Playing XI.'
+            )
+          );
         }
       } else if (
         wicketType === 'run_out' &&
         fielderId &&
         !bowlingLineupPlayers.some((p) => p.id === fielderId)
       ) {
-        errs.push('Run-out fielder must belong to the bowling team Playing XI.');
+        errs.push(
+          t(
+            'admin.validation.runOutFielderTeam',
+            'Run-out fielder must belong to the bowling team Playing XI.'
+          )
+        );
       }
 
       if (!isLastWicket) {
         if (!newBatsmanId) {
-          errs.push('Select a New batter before submitting this wicket.');
+          errs.push(
+            t(
+              'admin.validation.newBatterRequired',
+              'Select a New batter before submitting this wicket.'
+            )
+          );
         } else {
           if (dismissedIdSet.has(newBatsmanId)) {
-            errs.push(`${getPlayerName(newBatsmanId)} is already out and cannot come in again.`);
+            errs.push(
+              t('admin.validation.newBatterOut', {
+                name: getPlayerName(newBatsmanId),
+                defaultValue: '{{name}} is already out and cannot come in again.',
+              })
+            );
           }
           if (newBatsmanId === strikerId || newBatsmanId === nonStrikerId) {
-            errs.push(`${getPlayerName(newBatsmanId)} is already on the crease.`);
+            errs.push(
+              t('admin.validation.newBatterOnCrease', {
+                name: getPlayerName(newBatsmanId),
+                defaultValue: '{{name}} is already on the crease.',
+              })
+            );
           }
         }
       }
@@ -431,21 +548,30 @@ export default function AdminPanel({
     isLastWicket,
     newBatsmanId,
     getPlayerName,
+    t,
   ]);
 
   const hasBlockingErrors = integrityIssues.length > 0 || deliveryErrors.length > 0;
 
+  // Keep status controls synced without resetting active scorer inputs
   useEffect(() => {
     setStatusVal(match.status);
     setStatusText(match.status_text || '');
+  }, [match.id, match.status, match.status_text]);
+
+  // Reset match-scoped inputs when switching matches
+  useEffect(() => {
     setTossWinnerId(String(match.team_a_id || ''));
     setTossDecision('bat');
+    setInn2Striker('');
+    setInn2NonStriker('');
+    setInn2Bowler('');
     setFielderId('');
     setPitchZone('');
     setShotZone('');
     setPendingConfirm(false);
-    setFormError('');
-  }, [match.id, match.status, match.status_text, match.team_a_id]);
+    setFormErrors({});
+  }, [match.id, match.team_a_id]);
 
   // Sync bowler from innings when match/innings updates
   useEffect(() => {
@@ -562,6 +688,40 @@ export default function AdminPanel({
     });
   }, [startTeams]);
 
+  // Derive & auto-populate Playing XI pools for 2nd Innings
+  const firstInningsId = innings[0]?.id ?? null;
+  const firstInningsBattingTeamId = innings[0]?.batting_team_id ?? null;
+  const firstInningsBowlingTeamId = innings[0]?.bowling_team_id ?? null;
+
+  const nextBatTeamPlayers = useMemo(
+    () => (firstInningsBowlingTeamId ? getTeamPool(firstInningsBowlingTeamId) : []),
+    [firstInningsBowlingTeamId, getTeamPool]
+  );
+
+  const nextBowlTeamPlayers = useMemo(
+    () => (firstInningsBattingTeamId ? getTeamPool(firstInningsBattingTeamId) : []),
+    [firstInningsBattingTeamId, getTeamPool]
+  );
+
+  useEffect(() => {
+    if (!firstInningsId) {
+      setInn2Striker('');
+      setInn2NonStriker('');
+      setInn2Bowler('');
+      return;
+    }
+    const batIds = new Set(nextBatTeamPlayers.map((p) => p.id));
+    const bowlIds = new Set(nextBowlTeamPlayers.map((p) => p.id));
+    setInn2Striker((prev) => (batIds.has(prev) ? prev : nextBatTeamPlayers[0]?.id || ''));
+    setInn2NonStriker((prev) => (batIds.has(prev) ? prev : nextBatTeamPlayers[1]?.id || ''));
+    setInn2Bowler((prev) => {
+      if (bowlIds.has(prev)) return prev;
+      const prefBowler =
+        nextBowlTeamPlayers.find((p) => p.role === 'bowler') || nextBowlTeamPlayers[0];
+      return prefBowler?.id || '';
+    });
+  }, [match.id, firstInningsId, nextBatTeamPlayers, nextBowlTeamPlayers]);
+
   // Sync Draft Lineup editor
   const editTeamId = editTeamSide === 'b' ? String(match.team_b_id) : String(match.team_a_id);
   const editTeamName = editTeamSide === 'b' ? match.team_b_short : match.team_a_short;
@@ -615,12 +775,12 @@ export default function AdminPanel({
 
   async function submitDelivery() {
     if (integrityIssues.length > 0 || deliveryErrors.length > 0) {
-      setFormError(integrityIssues[0] || deliveryErrors[0]);
+      setFieldError('delivery', integrityIssues[0] || deliveryErrors[0]);
       setPendingConfirm(false);
       return;
     }
 
-    setFormError('');
+    setFieldError('delivery', '');
     setBusy(true);
 
     try {
@@ -660,7 +820,14 @@ export default function AdminPanel({
         body: JSON.stringify(payload),
       });
 
-      onToast(`Recorded #${data.delivery.seq}: ${data.snapshot.status_text}`, 'ok');
+      onToast(
+        t('admin.toast.recorded', {
+          seq: data.delivery.seq,
+          statusText: data.snapshot.status_text,
+          defaultValue: 'Recorded #{{seq}}: {{statusText}}',
+        }),
+        'ok'
+      );
       setExtraType('');
       setExtras(1);
       setIsWicket(false);
@@ -672,7 +839,7 @@ export default function AdminPanel({
       setRunsBat(0);
       setPendingConfirm(false);
     } catch (err) {
-      setFormError(err.message);
+      setFieldError('delivery', err.message);
       setPendingConfirm(false);
     } finally {
       setBusy(false);
@@ -682,11 +849,11 @@ export default function AdminPanel({
   function handleRecordBall(e) {
     e.preventDefault();
     if (integrityIssues.length > 0 || deliveryErrors.length > 0) {
-      setFormError(integrityIssues[0] || deliveryErrors[0]);
+      setFieldError('delivery', integrityIssues[0] || deliveryErrors[0]);
       return;
     }
     if (isWicket && !pendingConfirm) {
-      setFormError('');
+      setFieldError('delivery', '');
       setPendingConfirm(true);
       return;
     }
@@ -695,15 +862,21 @@ export default function AdminPanel({
 
   async function handleOverSummary() {
     setBusy(true);
-    setFormError('');
+    setFieldError('delivery', '');
     try {
       const data = await apiFetch(`/api/matches/${match.id}/over-summary`, {
         method: 'POST',
         body: JSON.stringify({}),
       });
-      onToast(`AI summary broadcast for Over ${data.over_number}`, 'ok');
+      onToast(
+        t('admin.toast.overSummary', {
+          over: data.over_number,
+          defaultValue: 'AI summary broadcast for Over {{over}}',
+        }),
+        'ok'
+      );
     } catch (err) {
-      setFormError(err.message);
+      setFieldError('delivery', err.message);
     } finally {
       setBusy(false);
     }
@@ -712,11 +885,17 @@ export default function AdminPanel({
   async function handleStartMatch(e) {
     e.preventDefault();
     if (startStriker && startNonStriker && startStriker === startNonStriker) {
-      setFormError('Striker and Non-Striker must be two different players.');
+      setFieldError(
+        'start',
+        t(
+          'admin.validation.differentOpeners',
+          'Striker and Non-Striker must be two different players.'
+        )
+      );
       return;
     }
     setBusy(true);
-    setFormError('');
+    setFieldError('start', '');
     try {
       await apiFetch(`/api/admin/matches/${match.id}/start`, {
         method: 'POST',
@@ -728,10 +907,10 @@ export default function AdminPanel({
           current_bowler_id: startBowler,
         }),
       });
-      onToast('Match is now LIVE!', 'ok');
+      onToast(t('admin.toast.matchLive', 'Match is now LIVE!'), 'ok');
       onRefreshMatch();
     } catch (err) {
-      setFormError(err.message);
+      setFieldError('start', err.message);
     } finally {
       setBusy(false);
     }
@@ -740,16 +919,16 @@ export default function AdminPanel({
   async function handleStatusUpdate(e) {
     e.preventDefault();
     setBusy(true);
-    setFormError('');
+    setFieldError('status', '');
     try {
       await apiFetch(`/api/admin/matches/${match.id}/status`, {
         method: 'PATCH',
         body: JSON.stringify({ status: statusVal, status_text: statusText }),
       });
-      onToast('Match status updated', 'ok');
+      onToast(t('admin.toast.statusUpdated', 'Match status updated'), 'ok');
       onRefreshMatch();
     } catch (err) {
-      setFormError(err.message);
+      setFieldError('status', err.message);
     } finally {
       setBusy(false);
     }
@@ -758,11 +937,17 @@ export default function AdminPanel({
   async function handleStartInnings2(e) {
     e.preventDefault();
     if (inn2Striker && inn2NonStriker && inn2Striker === inn2NonStriker) {
-      setFormError('Striker and Non-Striker must be two different players.');
+      setFieldError(
+        'innings2',
+        t(
+          'admin.validation.differentOpeners',
+          'Striker and Non-Striker must be two different players.'
+        )
+      );
       return;
     }
     setBusy(true);
-    setFormError('');
+    setFieldError('innings2', '');
     try {
       await apiFetch(`/api/admin/matches/${match.id}/innings`, {
         method: 'POST',
@@ -772,10 +957,10 @@ export default function AdminPanel({
           current_bowler_id: inn2Bowler,
         }),
       });
-      onToast('2nd innings started!', 'ok');
+      onToast(t('admin.toast.innings2Started', '2nd innings started!'), 'ok');
       onRefreshMatch();
     } catch (err) {
-      setFormError(err.message);
+      setFieldError('innings2', err.message);
     } finally {
       setBusy(false);
     }
@@ -787,7 +972,13 @@ export default function AdminPanel({
         method: 'PATCH',
         body: JSON.stringify({ moderation_status: status }),
       });
-      onToast(`Message ${status}`, 'ok');
+      onToast(
+        t('admin.toast.moderated', {
+          status,
+          defaultValue: 'Message {{status}}',
+        }),
+        'ok'
+      );
       loadFlagged();
     } catch (err) {
       onToast(err.message, 'error');
@@ -840,11 +1031,14 @@ export default function AdminPanel({
 
   async function handleSaveLineup() {
     if (draftLineup.length === 0) {
-      setFormError('Select at least 1 player for the lineup.');
+      setFieldError(
+        'lineup',
+        t('admin.validation.lineupMin', 'Select at least 1 player for the lineup.')
+      );
       return;
     }
     setBusy(true);
-    setFormError('');
+    setFieldError('lineup', '');
     try {
       await apiFetch(`/api/admin/matches/${match.id}/lineups`, {
         method: 'PUT',
@@ -853,10 +1047,16 @@ export default function AdminPanel({
           players: draftLineup,
         }),
       });
-      onToast(`${editTeamName} Playing XI saved`, 'ok');
+      onToast(
+        t('admin.toast.lineupSaved', {
+          team: editTeamName,
+          defaultValue: '{{team}} Playing XI saved',
+        }),
+        'ok'
+      );
       onRefreshMatch();
     } catch (err) {
-      setFormError(err.message);
+      setFieldError('lineup', err.message);
     } finally {
       setBusy(false);
     }
@@ -865,11 +1065,14 @@ export default function AdminPanel({
   async function handleCreateMatch(e) {
     e.preventDefault();
     if (newTeamA === newTeamB) {
-      setFormError('Team A and Team B must be different teams.');
+      setFieldError(
+        'create',
+        t('admin.validation.differentTeams', 'Team A and Team B must be different teams.')
+      );
       return;
     }
     setBusy(true);
-    setFormError('');
+    setFieldError('create', '');
     try {
       const payload = {
         title: newTitle.trim(),
@@ -890,22 +1093,30 @@ export default function AdminPanel({
       setNewVenue('');
       setNewScheduledAt('');
       onToast(
-        `Created "${data.match.title}" (${data.lineups.team_a_count} vs ${data.lineups.team_b_count} XI)`,
+        t('admin.toast.matchCreated', {
+          title: data.match.title,
+          teamACount: data.lineups.team_a_count,
+          teamBCount: data.lineups.team_b_count,
+          defaultValue: 'Created "{{title}}" ({{teamACount}} vs {{teamBCount}} XI)',
+        }),
         'ok'
       );
       if (onMatchCreated) onMatchCreated(data.match);
     } catch (err) {
-      setFormError(err.message);
+      setFieldError('create', err.message);
     } finally {
       setBusy(false);
     }
   }
 
+  function handleSectionChange(nextSection) {
+    setSection(nextSection);
+    setFormErrors({});
+  }
+
   const showStartMatch = match.status === 'upcoming' && innings.length === 0;
   const showStartInnings2 =
     innings.length === 1 && (match.status === 'break' || activeInnings?.is_completed);
-  const nextBatTeamPlayers = innings[0] ? getTeamPool(innings[0].bowling_team_id) : [];
-  const nextBowlTeamPlayers = innings[0] ? getTeamPool(innings[0].batting_team_id) : [];
 
   const startSameOpeners = startStriker && startNonStriker && startStriker === startNonStriker;
   const inn2SameOpeners = inn2Striker && inn2NonStriker && inn2Striker === inn2NonStriker;
@@ -916,52 +1127,40 @@ export default function AdminPanel({
         <button
           type="button"
           className={`btn-chip ${section === 'scorer' ? 'active' : ''}`}
-          onClick={() => {
-            setSection('scorer');
-            setFormError('');
-          }}
+          onClick={() => handleSectionChange('scorer')}
         >
-          Scorer
+          {t('admin.tabs.scorer', 'Scorer')}
         </button>
         <button
           type="button"
           className={`btn-chip ${section === 'field' ? 'active' : ''}`}
-          onClick={() => {
-            setSection('field');
-            setFormError('');
-          }}
+          onClick={() => handleSectionChange('field')}
         >
-          Field
+          {t('admin.tabs.field', 'Field')}
         </button>
         <button
           type="button"
           className={`btn-chip ${section === 'lineups' ? 'active' : ''}`}
-          onClick={() => {
-            setSection('lineups');
-            setFormError('');
-          }}
+          onClick={() => handleSectionChange('lineups')}
         >
-          Lineups
+          {t('admin.tabs.lineups', 'Lineups')}
         </button>
         <button
           type="button"
           className={`btn-chip ${section === 'create' ? 'active' : ''}`}
-          onClick={() => {
-            setSection('create');
-            setFormError('');
-          }}
+          onClick={() => handleSectionChange('create')}
         >
-          + Match
+          {t('admin.tabs.create', '+ Match')}
         </button>
         <button
           type="button"
           className={`btn-chip ${section === 'mod' ? 'active' : ''}`}
-          onClick={() => {
-            setSection('mod');
-            setFormError('');
-          }}
+          onClick={() => handleSectionChange('mod')}
         >
-          Mod ({flagged.length})
+          {t('admin.tabs.mod', {
+            count: flagged.length,
+            defaultValue: 'Mod ({{count}})',
+          })}
         </button>
       </div>
 
@@ -969,24 +1168,32 @@ export default function AdminPanel({
         <>
           {integrityIssues.length > 0 && (
             <div className="integrity-alert" role="alert">
-              <strong>Scoring Blocked — Invalid Match State Detected</strong>
+              <strong>
+                {t(
+                  'admin.integrity.blockedTitle',
+                  'Scoring Blocked — Invalid Match State Detected'
+                )}
+              </strong>
               <ul>
                 {integrityIssues.map((msg, i) => (
                   <li key={i}>{msg}</li>
                 ))}
               </ul>
               <p className="muted-sm">
-                No new deliveries can be recorded until these records are repaired in the database.
+                {t(
+                  'admin.integrity.blockedHint',
+                  'No new deliveries can be recorded until these records are repaired in the database.'
+                )}
               </p>
             </div>
           )}
 
           {showStartMatch && (
             <form onSubmit={handleStartMatch} className="sub-card stack-form">
-              <h4>Start Match (Toss &amp; Openers)</h4>
+              <h4>{t('admin.start.title', 'Start Match (Toss & Openers)')}</h4>
               <div className="grid-2">
                 <label className="field">
-                  <span>Toss winner</span>
+                  <span>{t('admin.start.tossWinner', 'Toss winner')}</span>
                   <select value={tossWinnerId} onChange={(e) => setTossWinnerId(e.target.value)}>
                     <option value={String(match.team_a_id)}>
                       {match.team_a_name} ({match.team_a_short})
@@ -997,15 +1204,15 @@ export default function AdminPanel({
                   </select>
                 </label>
                 <label className="field">
-                  <span>Elected to</span>
+                  <span>{t('admin.start.electedTo', 'Elected to')}</span>
                   <select value={tossDecision} onChange={(e) => setTossDecision(e.target.value)}>
-                    <option value="bat">Bat first</option>
-                    <option value="bowl">Bowl first</option>
+                    <option value="bat">{t('admin.start.batFirst', 'Bat first')}</option>
+                    <option value="bowl">{t('admin.start.bowlFirst', 'Bowl first')}</option>
                   </select>
                 </label>
               </div>
               <label className="field">
-                <span>Striker</span>
+                <span>{t('admin.role.striker', 'Striker')}</span>
                 <select
                   value={startStriker}
                   onChange={(e) => setStartStriker(e.target.value)}
@@ -1019,7 +1226,7 @@ export default function AdminPanel({
                 </select>
               </label>
               <label className="field">
-                <span>Non-Striker</span>
+                <span>{t('admin.role.nonStriker', 'Non-Striker')}</span>
                 <select
                   value={startNonStriker}
                   onChange={(e) => setStartNonStriker(e.target.value)}
@@ -1034,11 +1241,14 @@ export default function AdminPanel({
               </label>
               {startSameOpeners && (
                 <p className="inline-err">
-                  Striker and Non-Striker must be two different players.
+                  {t(
+                    'admin.validation.differentOpeners',
+                    'Striker and Non-Striker must be two different players.'
+                  )}
                 </p>
               )}
               <label className="field">
-                <span>Opening Bowler</span>
+                <span>{t('admin.start.openingBowler', 'Opening Bowler')}</span>
                 <select
                   value={startBowler}
                   onChange={(e) => setStartBowler(e.target.value)}
@@ -1051,9 +1261,11 @@ export default function AdminPanel({
                   ))}
                 </select>
               </label>
-              {formError && <p className="inline-err">{formError}</p>}
+              {formErrors.start && <p className="inline-err">{formErrors.start}</p>}
               <button type="submit" className="btn-primary" disabled={busy || startSameOpeners}>
-                {busy ? 'Starting...' : 'Go Live'}
+                {busy
+                  ? t('admin.start.starting', 'Starting...')
+                  : t('admin.start.goLive', 'Go Live')}
               </button>
             </form>
           )}
@@ -1061,20 +1273,23 @@ export default function AdminPanel({
           {activeInnings && !activeInnings.is_completed && match.status === 'live' ? (
             <form onSubmit={handleRecordBall} className="sub-card stack-form">
               <div className="sub-head">
-                <h4>Record Delivery</h4>
+                <h4>{t('admin.scoring.title', 'Record Delivery')}</h4>
                 <button
                   type="button"
                   className="btn-chip"
                   onClick={handleOverSummary}
                   disabled={busy}
                 >
-                  AI Over Summary
+                  {t('admin.scoring.aiOverSummary', 'AI Over Summary')}
                 </button>
               </div>
 
               {newOverReady && (
                 <p className="hint-warn">
-                  Over complete—choose the bowler for the new over below before recording.
+                  {t(
+                    'admin.scoring.newOverReady',
+                    'Over complete—choose the bowler for the new over below before recording.'
+                  )}
                 </p>
               )}
 
@@ -1094,7 +1309,7 @@ export default function AdminPanel({
 
               <div className="grid-2">
                 <label className="field">
-                  <span>Extra</span>
+                  <span>{t('admin.scoring.extra', 'Extra')}</span>
                   <select
                     value={extraType}
                     onChange={(e) => {
@@ -1111,18 +1326,18 @@ export default function AdminPanel({
                       }
                     }}
                   >
-                    <option value="">None</option>
-                    <option value="wide">Wide</option>
-                    <option value="no_ball">No Ball</option>
-                    <option value="bye">Bye</option>
-                    <option value="leg_bye">Leg Bye</option>
-                    <option value="penalty">Penalty</option>
+                    <option value="">{t('admin.extra.none', 'None')}</option>
+                    <option value="wide">{t('admin.extra.wide', 'Wide')}</option>
+                    <option value="no_ball">{t('admin.extra.noBall', 'No Ball')}</option>
+                    <option value="bye">{t('admin.extra.bye', 'Bye')}</option>
+                    <option value="leg_bye">{t('admin.extra.legBye', 'Leg Bye')}</option>
+                    <option value="penalty">{t('admin.extra.penalty', 'Penalty')}</option>
                   </select>
                 </label>
 
                 {extraType ? (
                   <label className="field">
-                    <span>Extra runs</span>
+                    <span>{t('admin.scoring.extraRuns', 'Extra runs')}</span>
                     <input
                       type="number"
                       min={1}
@@ -1133,7 +1348,7 @@ export default function AdminPanel({
                   </label>
                 ) : (
                   <label className="field">
-                    <span>Bowler (Playing XI)</span>
+                    <span>{t('admin.scoring.bowler', 'Bowler (Playing XI)')}</span>
                     <select value={bowlerId} onChange={(e) => setBowlerId(e.target.value)}>
                       {bowlingLineupPlayers.map((p) => (
                         <option key={p.id} value={p.id}>
@@ -1147,7 +1362,7 @@ export default function AdminPanel({
 
               {extraType && (
                 <label className="field">
-                  <span>Bowler (Playing XI)</span>
+                  <span>{t('admin.scoring.bowler', 'Bowler (Playing XI)')}</span>
                   <select value={bowlerId} onChange={(e) => setBowlerId(e.target.value)}>
                     {bowlingLineupPlayers.map((p) => (
                       <option key={p.id} value={p.id}>
@@ -1167,13 +1382,13 @@ export default function AdminPanel({
                     if (!e.target.checked) setFielderId('');
                   }}
                 />
-                <span>Wicket on this ball</span>
+                <span>{t('admin.scoring.wicketOnBall', 'Wicket on this ball')}</span>
               </label>
 
               {isWicket && (
                 <div className="grid-2">
                   <label className="field">
-                    <span>Dismissal</span>
+                    <span>{t('admin.scoring.dismissal', 'Dismissal')}</span>
                     <select
                       value={wicketType}
                       onChange={(e) => {
@@ -1183,20 +1398,22 @@ export default function AdminPanel({
                     >
                       {allowedWicketTypes.map((wt) => (
                         <option key={wt} value={wt}>
-                          {formatWicketLabel(wt)}
+                          {formatWicketLabel(wt, t)}
                         </option>
                       ))}
                     </select>
                   </label>
                   <label className="field">
-                    <span>Out batter (crease only)</span>
+                    <span>{t('admin.scoring.outBatter', 'Out batter (crease only)')}</span>
                     <select
                       value={dismissedId}
                       disabled={wicketType !== 'run_out' || creaseBatters.length === 0}
                       onChange={(e) => setDismissedId(e.target.value)}
                     >
                       {creaseBatters.length === 0 ? (
-                        <option value="">No valid batter on crease</option>
+                        <option value="">
+                          {t('admin.scoring.noValidBatter', 'No valid batter on crease')}
+                        </option>
                       ) : (
                         creaseBatters.map((b) => (
                           <option key={b.id} value={b.id}>
@@ -1211,10 +1428,16 @@ export default function AdminPanel({
                     <label className="field span-2">
                       <span>
                         {wicketType === 'caught'
-                          ? 'Caught by (required — bowling XI)'
+                          ? t('admin.scoring.caughtBy', 'Caught by (required — bowling XI)')
                           : wicketType === 'stumped'
-                            ? 'Stumped by / Wicket-keeper (required)'
-                            : 'Run out fielder (optional — bowling XI)'}
+                            ? t(
+                                'admin.scoring.stumpedBy',
+                                'Stumped by / Wicket-keeper (required)'
+                              )
+                            : t(
+                                'admin.scoring.runOutFielder',
+                                'Run out fielder (optional — bowling XI)'
+                              )}
                       </span>
                       <select
                         value={fielderId}
@@ -1222,10 +1445,10 @@ export default function AdminPanel({
                       >
                         <option value="">
                           {wicketType === 'run_out'
-                            ? '— optional / unknown fielder —'
+                            ? t('admin.scoring.optionalFielder', '— optional / unknown fielder —')
                             : wicketType === 'caught'
-                              ? '— select catcher —'
-                              : '— select wicket-keeper —'}
+                              ? t('admin.scoring.selectCatcher', '— select catcher —')
+                              : t('admin.scoring.selectKeeper', '— select wicket-keeper —')}
                         </option>
                         {bowlingLineupPlayers.map((p) => (
                           <option key={p.id} value={p.id}>
@@ -1240,12 +1463,16 @@ export default function AdminPanel({
 
                   {!isLastWicket ? (
                     <label className="field span-2">
-                      <span>New batter (required — not batted yet)</span>
+                      <span>
+                        {t('admin.scoring.newBatter', 'New batter (required — not batted yet)')}
+                      </span>
                       <select
                         value={newBatsmanId}
                         onChange={(e) => setNewBatsmanId(e.target.value)}
                       >
-                        <option value="">— select next batter —</option>
+                        <option value="">
+                          {t('admin.scoring.selectNextBatter', '— select next batter —')}
+                        </option>
                         {eligibleNewBatters.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.batting_order ? `${p.batting_order}. ` : ''}
@@ -1256,7 +1483,11 @@ export default function AdminPanel({
                     </label>
                   ) : (
                     <p className="hint-warn span-2">
-                      Wicket #{currentWickets + 1} — innings will end (all out). No new batter needed.
+                      {t('admin.scoring.allOutNotice', {
+                        wicket: currentWickets + 1,
+                        defaultValue:
+                          'Wicket #{{wicket}} — innings will end (all out). No new batter needed.',
+                      })}
                     </p>
                   )}
                 </div>
@@ -1270,7 +1501,8 @@ export default function AdminPanel({
                     className="hm-picker-toggle"
                     onClick={() => setShowZonePicker((v) => !v)}
                   >
-                    {showZonePicker ? '▾' : '▸'} Pitch &amp; Shot Zone (optional)
+                    {showZonePicker ? '▾' : '▸'}{' '}
+                    {t('admin.zones.toggle', 'Pitch & Shot Zone (optional)')}
                   </button>
                   {(pitchZone || shotZone) && (
                     <button
@@ -1281,16 +1513,20 @@ export default function AdminPanel({
                         setShotZone('');
                       }}
                     >
-                      Clear
+                      {t('admin.zones.clear', 'Clear')}
                     </button>
                   )}
                 </div>
 
                 {(pitchZone || shotZone) && !showZonePicker && (
                   <p className="muted-sm">
-                    {pitchZone ? `Pitch: ${formatPitchZone(pitchZone)}` : ''}
+                    {pitchZone
+                      ? `${t('admin.zones.pitchLabel', 'Pitch')}: ${formatPitchZone(pitchZone, t)}`
+                      : ''}
                     {pitchZone && shotZone ? ' · ' : ''}
-                    {shotZone ? `Shot: ${formatShotZone(shotZone)}` : ''}
+                    {shotZone
+                      ? `${t('admin.zones.shotLabel', 'Shot')}: ${formatShotZone(shotZone, t)}`
+                      : ''}
                   </p>
                 )}
 
@@ -1298,18 +1534,20 @@ export default function AdminPanel({
                   <div className="hm-picker-body">
                     <div className="hm-mini-pitch">
                       <div className="hm-mini-label">
-                        Pitch zone (bowler → batter, RHB)
-                        {pitchZone && <span className="hm-sel-tag">{formatPitchZone(pitchZone)}</span>}
+                        {t('admin.zones.pitchHeading', 'Pitch zone (bowler → batter, RHB)')}
+                        {pitchZone && (
+                          <span className="hm-sel-tag">{formatPitchZone(pitchZone, t)}</span>
+                        )}
                       </div>
                       <div className="hm-mini-cols">
                         <span />
                         {PITCH_LINES.map((l) => (
-                          <span key={l.id}>{l.label}</span>
+                          <span key={l.id}>{getPitchLineLabel(t, l)}</span>
                         ))}
                       </div>
                       {PITCH_LENGTHS.map((len) => (
                         <div key={len.id} className="hm-mini-row">
-                          <span className="hm-mini-row-lbl">{len.label}</span>
+                          <span className="hm-mini-row-lbl">{getPitchLengthLabel(t, len)}</span>
                           {PITCH_LINES.map((line) => {
                             const id = `${len.id}_${line.id}`;
                             return (
@@ -1318,7 +1556,7 @@ export default function AdminPanel({
                                 type="button"
                                 className={`hm-mini-cell ${pitchZone === id ? 'active' : ''}`}
                                 onClick={() => setPitchZone((prev) => (prev === id ? '' : id))}
-                                title={`${len.label} ${line.label}`}
+                                title={`${getPitchLengthLabel(t, len)} ${getPitchLineLabel(t, line)}`}
                               />
                             );
                           })}
@@ -1328,8 +1566,10 @@ export default function AdminPanel({
 
                     <div>
                       <div className="hm-mini-label">
-                        Shot direction (optional)
-                        {shotZone && <span className="hm-sel-tag">{formatShotZone(shotZone)}</span>}
+                        {t('admin.zones.shotHeading', 'Shot direction (optional)')}
+                        {shotZone && (
+                          <span className="hm-sel-tag">{formatShotZone(shotZone, t)}</span>
+                        )}
                       </div>
                       <div className="hm-shot-chips">
                         {SHOT_ZONES.map((z) => (
@@ -1339,7 +1579,7 @@ export default function AdminPanel({
                             className={`hm-shot-chip ${shotZone === z.id ? 'active' : ''}`}
                             onClick={() => setShotZone((prev) => (prev === z.id ? '' : z.id))}
                           >
-                            {z.label}
+                            {t(`admin.shotZone.${z.id}`, z.label)}
                           </button>
                         ))}
                       </div>
@@ -1349,12 +1589,15 @@ export default function AdminPanel({
               </div>
 
               <label className="field">
-                <span>Custom commentary (optional)</span>
+                <span>{t('admin.scoring.customCommentary', 'Custom commentary (optional)')}</span>
                 <input
                   type="text"
                   value={commentary}
                   onChange={(e) => setCommentary(e.target.value)}
-                  placeholder="Leave blank for auto / Gemini commentary"
+                  placeholder={t(
+                    'admin.scoring.commentaryPlaceholder',
+                    'Leave blank for auto / Gemini commentary'
+                  )}
                 />
               </label>
 
@@ -1365,12 +1608,12 @@ export default function AdminPanel({
                   disabled={Boolean(commentary.trim())}
                   onChange={(e) => setUseAi(e.target.checked)}
                 />
-                <span>Generate commentary with Gemini AI</span>
+                <span>{t('admin.scoring.useAi', 'Generate commentary with Gemini AI')}</span>
               </label>
 
               {deliveryErrors.length > 0 && (
                 <div className="integrity-alert" role="alert">
-                  <strong>Cannot submit yet:</strong>
+                  <strong>{t('admin.validation.cannotSubmit', 'Cannot submit yet:')}</strong>
                   <ul>
                     {deliveryErrors.map((err, i) => (
                       <li key={i}>{err}</li>
@@ -1380,50 +1623,61 @@ export default function AdminPanel({
               )}
 
               {pendingConfirm && isWicket && !hasBlockingErrors && (
-                <div className="confirm-wicket-box" role="alertdialog" aria-label="Confirm wicket">
-                  <strong>Confirm Wicket — Nothing saved yet</strong>
+                <div
+                  className="confirm-wicket-box"
+                  role="alertdialog"
+                  aria-label={t('admin.confirm.aria', 'Confirm wicket')}
+                >
+                  <strong>
+                    {t('admin.confirm.title', 'Confirm Wicket — Nothing saved yet')}
+                  </strong>
                   <div className="confirm-grid">
-                    <span>OUT:</span>
+                    <span>{t('admin.confirm.out', 'OUT:')}</span>
                     <strong>
-                      {getPlayerName(dismissedId)} ({formatWicketLabel(wicketType)})
+                      {getPlayerName(dismissedId)} ({formatWicketLabel(wicketType, t)})
                     </strong>
-                    <span>Bowler:</span>
+                    <span>{t('admin.confirm.bowler', 'Bowler:')}</span>
                     <span>{getPlayerName(bowlerId)}</span>
                     {FIELDER_WICKETS.has(wicketType) && (
                       <>
                         <span>
                           {wicketType === 'caught'
-                            ? 'Caught by:'
+                            ? t('admin.confirm.caughtBy', 'Caught by:')
                             : wicketType === 'stumped'
-                              ? 'Stumped by:'
-                              : 'Fielder:'}
+                              ? t('admin.confirm.stumpedBy', 'Stumped by:')
+                              : t('admin.confirm.fielder', 'Fielder:')}
                         </span>
                         <strong>
                           {fielderId
                             ? fielderId === bowlerId && wicketType === 'caught'
                               ? `${getPlayerName(fielderId)} (c & b)`
                               : getPlayerName(fielderId)
-                            : 'Not specified'}
+                            : t('admin.confirm.notSpecified', 'Not specified')}
                         </strong>
                       </>
                     )}
                     {(pitchZone || shotZone) && (
                       <>
-                        <span>Zones:</span>
+                        <span>{t('admin.confirm.zones', 'Zones:')}</span>
                         <span>
-                          {pitchZone ? formatPitchZone(pitchZone) : '—'} /{' '}
-                          {shotZone ? formatShotZone(shotZone) : '—'}
+                          {pitchZone ? formatPitchZone(pitchZone, t) : '—'} /{' '}
+                          {shotZone ? formatShotZone(shotZone, t) : '—'}
                         </span>
                       </>
                     )}
-                    <span>IN:</span>
+                    <span>{t('admin.confirm.in', 'IN:')}</span>
                     <strong>
-                      {isLastWicket ? 'All out — innings ends' : getPlayerName(newBatsmanId)}
+                      {isLastWicket
+                        ? t('admin.confirm.allOut', 'All out — innings ends')
+                        : getPlayerName(newBatsmanId)}
                     </strong>
-                    <span>After ball:</span>
+                    <span>{t('admin.confirm.afterBall', 'After ball:')}</span>
                     <span>
-                      {currentWickets + 1} down ·{' '}
-                      {isLastWicket ? 0 : Math.max(0, eligibleNewBatters.length - 1)} left to bat
+                      {t('admin.confirm.afterBallValue', {
+                        wickets: currentWickets + 1,
+                        remaining: isLastWicket ? 0 : Math.max(0, eligibleNewBatters.length - 1),
+                        defaultValue: '{{wickets}} down · {{remaining}} left to bat',
+                      })}
                     </span>
                   </div>
                   <div className="btn-row">
@@ -1433,7 +1687,7 @@ export default function AdminPanel({
                       disabled={busy}
                       onClick={() => setPendingConfirm(false)}
                     >
-                      Cancel
+                      {t('admin.common.cancel', 'Cancel')}
                     </button>
                     <button
                       type="button"
@@ -1441,13 +1695,15 @@ export default function AdminPanel({
                       disabled={busy}
                       onClick={submitDelivery}
                     >
-                      {busy ? 'Saving...' : 'Confirm & Save Wicket'}
+                      {busy
+                        ? t('admin.common.saving', 'Saving...')
+                        : t('admin.confirm.saveWicket', 'Confirm & Save Wicket')}
                     </button>
                   </div>
                 </div>
               )}
 
-              {formError && <p className="inline-err">{formError}</p>}
+              {formErrors.delivery && <p className="inline-err">{formErrors.delivery}</p>}
 
               {!pendingConfirm && (
                 <button
@@ -1455,30 +1711,35 @@ export default function AdminPanel({
                   className="btn-primary"
                   disabled={busy || hasBlockingErrors}
                 >
-                  {busy ? 'Recording...' : isWicket ? 'Review Wicket' : 'Record Ball'}
+                  {busy
+                    ? t('admin.scoring.recording', 'Recording...')
+                    : isWicket
+                      ? t('admin.scoring.reviewWicket', 'Review Wicket')
+                      : t('admin.scoring.recordBall', 'Record Ball')}
                 </button>
               )}
             </form>
           ) : !showStartMatch ? (
             <div className="sub-card">
               <p className="muted-sm">
-                Ball-by-ball scoring is available when the match is <strong>live</strong> with an
-                active innings.
+                {t('admin.scoring.liveOnlyPrefix', 'Ball-by-ball scoring is available when the match is')}{' '}
+                <strong>{t('admin.status.live', 'live')}</strong>{' '}
+                {t('admin.scoring.liveOnlySuffix', 'with an active innings.')}
               </p>
             </div>
           ) : null}
 
           {showStartInnings2 && (
             <form onSubmit={handleStartInnings2} className="sub-card stack-form">
-              <h4>Start 2nd Innings</h4>
+              <h4>{t('admin.innings2.title', 'Start 2nd Innings')}</h4>
               <label className="field">
-                <span>Striker</span>
+                <span>{t('admin.role.striker', 'Striker')}</span>
                 <select
                   value={inn2Striker}
                   onChange={(e) => setInn2Striker(e.target.value)}
                   required
                 >
-                  <option value="">Select batter</option>
+                  <option value="">{t('admin.innings2.selectBatter', 'Select batter')}</option>
                   {nextBatTeamPlayers.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
@@ -1487,13 +1748,13 @@ export default function AdminPanel({
                 </select>
               </label>
               <label className="field">
-                <span>Non-Striker</span>
+                <span>{t('admin.role.nonStriker', 'Non-Striker')}</span>
                 <select
                   value={inn2NonStriker}
                   onChange={(e) => setInn2NonStriker(e.target.value)}
                   required
                 >
-                  <option value="">Select batter</option>
+                  <option value="">{t('admin.innings2.selectBatter', 'Select batter')}</option>
                   {nextBatTeamPlayers.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
@@ -1503,17 +1764,20 @@ export default function AdminPanel({
               </label>
               {inn2SameOpeners && (
                 <p className="inline-err">
-                  Striker and Non-Striker must be two different players.
+                  {t(
+                    'admin.validation.differentOpeners',
+                    'Striker and Non-Striker must be two different players.'
+                  )}
                 </p>
               )}
               <label className="field">
-                <span>Opening Bowler</span>
+                <span>{t('admin.start.openingBowler', 'Opening Bowler')}</span>
                 <select
                   value={inn2Bowler}
                   onChange={(e) => setInn2Bowler(e.target.value)}
                   required
                 >
-                  <option value="">Select bowler</option>
+                  <option value="">{t('admin.innings2.selectBowler', 'Select bowler')}</option>
                   {nextBowlTeamPlayers.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
@@ -1521,27 +1785,27 @@ export default function AdminPanel({
                   ))}
                 </select>
               </label>
-              {formError && <p className="inline-err">{formError}</p>}
+              {formErrors.innings2 && <p className="inline-err">{formErrors.innings2}</p>}
               <button type="submit" className="btn-primary" disabled={busy || inn2SameOpeners}>
-                Start Chase
+                {t('admin.innings2.startChase', 'Start Chase')}
               </button>
             </form>
           )}
 
           <form onSubmit={handleStatusUpdate} className="sub-card stack-form">
-            <h4>Match Status</h4>
+            <h4>{t('admin.statusForm.title', 'Match Status')}</h4>
             <div className="grid-2">
               <label className="field">
-                <span>Status</span>
+                <span>{t('admin.statusForm.status', 'Status')}</span>
                 <select value={statusVal} onChange={(e) => setStatusVal(e.target.value)}>
-                  <option value="upcoming">upcoming</option>
-                  <option value="live">live</option>
-                  <option value="break">break</option>
-                  <option value="completed">completed</option>
+                  <option value="upcoming">{t('admin.status.upcoming', 'upcoming')}</option>
+                  <option value="live">{t('admin.status.live', 'live')}</option>
+                  <option value="break">{t('admin.status.break', 'break')}</option>
+                  <option value="completed">{t('admin.status.completed', 'completed')}</option>
                 </select>
               </label>
               <label className="field">
-                <span>Status text</span>
+                <span>{t('admin.statusForm.statusText', 'Status text')}</span>
                 <input
                   type="text"
                   value={statusText}
@@ -1550,9 +1814,9 @@ export default function AdminPanel({
                 />
               </label>
             </div>
-            {formError && <p className="inline-err">{formError}</p>}
+            {formErrors.status && <p className="inline-err">{formErrors.status}</p>}
             <button type="submit" className="btn-secondary" disabled={busy}>
-              Update Status
+              {t('admin.statusForm.update', 'Update Status')}
             </button>
           </form>
         </>
@@ -1589,7 +1853,10 @@ export default function AdminPanel({
           </div>
 
           <p className="muted-sm">
-            {draftLineup.length}/11 selected — order sets the batting list.
+            {t('admin.lineups.countHint', {
+              count: draftLineup.length,
+              defaultValue: '{{count}}/11 selected — order sets the batting list.',
+            })}
           </p>
 
           <div className="lineup-edit-list">
@@ -1604,7 +1871,7 @@ export default function AdminPanel({
                       type="button"
                       className={`le-pill ${item.is_captain ? 'on-c' : ''}`}
                       onClick={() => toggleCaptain(item.player_id)}
-                      title="Captain"
+                      title={t('admin.lineups.captain', 'Captain')}
                     >
                       C
                     </button>
@@ -1612,7 +1879,7 @@ export default function AdminPanel({
                       type="button"
                       className={`le-pill ${item.is_wicket_keeper ? 'on-wk' : ''}`}
                       onClick={() => toggleKeeper(item.player_id)}
-                      title="Wicket-Keeper"
+                      title={t('admin.lineups.keeper', 'Wicket-Keeper')}
                     >
                       WK
                     </button>
@@ -1621,7 +1888,7 @@ export default function AdminPanel({
                       className="le-pill"
                       onClick={() => moveLineup(idx, -1)}
                       disabled={idx === 0}
-                      title="Move up"
+                      title={t('admin.lineups.moveUp', 'Move up')}
                     >
                       ↑
                     </button>
@@ -1630,7 +1897,7 @@ export default function AdminPanel({
                       className="le-pill"
                       onClick={() => moveLineup(idx, 1)}
                       disabled={idx === draftLineup.length - 1}
-                      title="Move down"
+                      title={t('admin.lineups.moveDown', 'Move down')}
                     >
                       ↓
                     </button>
@@ -1638,7 +1905,7 @@ export default function AdminPanel({
                       type="button"
                       className="le-pill del"
                       onClick={() => removeFromDraft(item.player_id)}
-                      title="Remove"
+                      title={t('admin.lineups.remove', 'Remove')}
                     >
                       ×
                     </button>
@@ -1650,7 +1917,12 @@ export default function AdminPanel({
 
           {benchPlayers.length > 0 && (
             <div className="bench-box">
-              <span className="muted-sm">Bench ({benchPlayers.length}):</span>
+              <span className="muted-sm">
+                {t('admin.lineups.bench', {
+                  count: benchPlayers.length,
+                  defaultValue: 'Bench ({{count}}):',
+                })}
+              </span>
               <div className="dnb-chips" style={{ marginTop: 6 }}>
                 {benchPlayers.map((pl) => (
                   <button
@@ -1667,7 +1939,7 @@ export default function AdminPanel({
             </div>
           )}
 
-          {formError && <p className="inline-err">{formError}</p>}
+          {formErrors.lineup && <p className="inline-err">{formErrors.lineup}</p>}
 
           <button
             type="button"
@@ -1675,25 +1947,36 @@ export default function AdminPanel({
             disabled={busy || draftLineup.length === 0}
             onClick={handleSaveLineup}
           >
-            {busy ? 'Saving...' : `Save ${editTeamName} Playing XI`}
+            {busy
+              ? t('admin.common.saving', 'Saving...')
+              : t('admin.lineups.save', {
+                  team: editTeamName,
+                  defaultValue: 'Save {{team}} Playing XI',
+                })}
           </button>
         </div>
       )}
 
       {section === 'create' && (
         <form onSubmit={handleCreateMatch} className="sub-card stack-form">
-          <h4>Create New Match</h4>
+          <h4>{t('admin.create.title', 'Create New Match')}</h4>
           <p className="muted-sm">
-            Auto-populates both Playing XIs (up to 11 players each) and opens the match.
+            {t(
+              'admin.create.hint',
+              'Auto-populates both Playing XIs (up to 11 players each) and opens the match.'
+            )}
           </p>
 
           <label className="field">
-            <span>Title</span>
+            <span>{t('admin.create.matchTitle', 'Title')}</span>
             <input
               type="text"
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
-              placeholder="e.g., India vs Australia - 3rd T20I"
+              placeholder={t(
+                'admin.create.titlePlaceholder',
+                'e.g., India vs Australia - 3rd T20I'
+              )}
               maxLength={160}
               required
             />
@@ -1701,7 +1984,7 @@ export default function AdminPanel({
 
           <div className="grid-2">
             <label className="field">
-              <span>Format</span>
+              <span>{t('admin.create.format', 'Format')}</span>
               <select
                 value={newFormat}
                 onChange={(e) => {
@@ -1718,7 +2001,7 @@ export default function AdminPanel({
               </select>
             </label>
             <label className="field">
-              <span>Overs per innings</span>
+              <span>{t('admin.create.overs', 'Overs per innings')}</span>
               <input
                 type="number"
                 min={1}
@@ -1731,12 +2014,15 @@ export default function AdminPanel({
           </div>
 
           <label className="field">
-            <span>Venue</span>
+            <span>{t('admin.create.venue', 'Venue')}</span>
             <input
               type="text"
               value={newVenue}
               onChange={(e) => setNewVenue(e.target.value)}
-              placeholder="e.g., M. Chinnaswamy Stadium, Bengaluru"
+              placeholder={t(
+                'admin.create.venuePlaceholder',
+                'e.g., M. Chinnaswamy Stadium, Bengaluru'
+              )}
               maxLength={160}
               required
             />
@@ -1744,21 +2030,21 @@ export default function AdminPanel({
 
           <div className="grid-2">
             <label className="field">
-              <span>Team A</span>
+              <span>{t('admin.create.teamA', 'Team A')}</span>
               <select value={newTeamA} onChange={(e) => setNewTeamA(e.target.value)} required>
-                {teams.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name} ({t.short_name})
+                {teams.map((tItem) => (
+                  <option key={tItem.id} value={tItem.id}>
+                    {tItem.name} ({tItem.short_name})
                   </option>
                 ))}
               </select>
             </label>
             <label className="field">
-              <span>Team B</span>
+              <span>{t('admin.create.teamB', 'Team B')}</span>
               <select value={newTeamB} onChange={(e) => setNewTeamB(e.target.value)} required>
-                {teams.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name} ({t.short_name})
+                {teams.map((tItem) => (
+                  <option key={tItem.id} value={tItem.id}>
+                    {tItem.name} ({tItem.short_name})
                   </option>
                 ))}
               </select>
@@ -1766,7 +2052,7 @@ export default function AdminPanel({
           </div>
 
           <label className="field">
-            <span>Scheduled time (optional)</span>
+            <span>{t('admin.create.scheduledAt', 'Scheduled time (optional)')}</span>
             <input
               type="datetime-local"
               value={newScheduledAt}
@@ -1774,10 +2060,12 @@ export default function AdminPanel({
             />
           </label>
 
-          {formError && <p className="inline-err">{formError}</p>}
+          {formErrors.create && <p className="inline-err">{formErrors.create}</p>}
 
           <button type="submit" className="btn-primary" disabled={busy}>
-            {busy ? 'Creating...' : 'Create Match & Launch'}
+            {busy
+              ? t('admin.create.creating', 'Creating...')
+              : t('admin.create.submit', 'Create Match & Launch')}
           </button>
         </form>
       )}
@@ -1785,18 +2073,25 @@ export default function AdminPanel({
       {section === 'mod' && (
         <div className="sub-card">
           <div className="sub-head">
-            <h4>Moderation Queue ({flagged.length})</h4>
+            <h4>
+              {t('admin.mod.title', {
+                count: flagged.length,
+                defaultValue: 'Moderation Queue ({{count}})',
+              })}
+            </h4>
             <button
               type="button"
               className="btn-chip"
               onClick={loadFlagged}
               disabled={loadingFlagged}
             >
-              {loadingFlagged ? '...' : 'Refresh'}
+              {loadingFlagged ? '...' : t('admin.common.refresh', 'Refresh')}
             </button>
           </div>
           {flagged.length === 0 ? (
-            <p className="muted-sm">No flagged or removed chat messages.</p>
+            <p className="muted-sm">
+              {t('admin.mod.empty', 'No flagged or removed chat messages.')}
+            </p>
           ) : (
             <div className="mod-list">
               {flagged.map((m) => (
@@ -1814,7 +2109,7 @@ export default function AdminPanel({
                         className="btn-chip ok"
                         onClick={() => handleModerate(m.id, 'approved')}
                       >
-                        Approve
+                        {t('admin.mod.approve', 'Approve')}
                       </button>
                     )}
                     {m.moderation_status !== 'removed' && (
@@ -1823,7 +2118,7 @@ export default function AdminPanel({
                         className="btn-chip err"
                         onClick={() => handleModerate(m.id, 'removed')}
                       >
-                        Remove
+                        {t('admin.mod.remove', 'Remove')}
                       </button>
                     )}
                   </div>

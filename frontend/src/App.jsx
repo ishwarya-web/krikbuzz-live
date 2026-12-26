@@ -182,6 +182,7 @@ function IconSliders() {
 }
 
 const SHEET_ALERT_TOGGLES = [
+  { key: 'flashPopups', label: 'Screen pop-ups (4s, 6s & W)' },
   { key: 'wickets', label: 'Wicket alerts' },
   { key: 'boundaries', label: '4s & 6s alerts' },
   { key: 'overSummary', label: 'Over & summary alerts' },
@@ -222,7 +223,10 @@ export default function App() {
   const [drawer, setDrawer] = useState(null); // { mode: 'player', playerId } | { mode: 'team', teamId }
   const [wsStatus, setWsStatus] = useState('connecting');
   const [reconnectTick, setReconnectTick] = useState(0);
-  const [notifPrefs, setNotifPrefs] = useState(loadNotifPrefs);
+  const [notifPrefs, setNotifPrefs] = useState(() => {
+    const stored = loadNotifPrefs();
+    return { ...stored, flashPopups: Boolean(stored?.flashPopups) };
+  });
   const [notifHistory, setNotifHistory] = useState([]);
   const [notifUnread, setNotifUnread] = useState(0);
   const [overSummary, setOverSummary] = useState(null);
@@ -239,12 +243,26 @@ export default function App() {
   const [qaInput, setQaInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  // Refs for socket stability and timer cleanup
+  // Refs for socket stability, race guards, and timer cleanup
   const lastSeqRef = useRef('0');
+  const selectedIdRef = useRef(selectedId);
+  const knownInningsRef = useRef(new Set());
   const notifPrefsRef = useRef(notifPrefs);
   const playerNameByIdRef = useRef(new Map());
   const toastTimerRef = useRef(null);
   const flashTimerRef = useRef(null);
+
+  useEffect(() => {
+    selectedIdRef.current = selectedId;
+  }, [selectedId]);
+
+  useEffect(() => {
+    const set = new Set();
+    for (const inn of matchDetail?.innings || []) {
+      if (inn?.innings_number != null) set.add(Number(inn.innings_number));
+    }
+    knownInningsRef.current = set;
+  }, [matchDetail?.innings]);
 
   useEffect(() => {
     notifPrefsRef.current = notifPrefs;
@@ -259,6 +277,15 @@ export default function App() {
       // ignore storage errors
     }
   }, [theme]);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    function onKeyDown(e) {
+      if (e.key === 'Escape') setSettingsOpen(false);
+    }
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [settingsOpen]);
 
   useEffect(() => {
     return () => {
@@ -302,6 +329,10 @@ export default function App() {
     }
     setFlash(null);
   }, []);
+
+  useEffect(() => {
+    if (!notifPrefs.flashPopups) clearFlash();
+  }, [notifPrefs.flashPopups, clearFlash]);
 
   const showFlash = useCallback((payload) => {
     if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
@@ -379,11 +410,25 @@ export default function App() {
     };
   }, []);
 
+  const fetchMatchDetail = useCallback(async (matchId) => {
+    if (!matchId) return;
+    try {
+      const data = await apiFetch(`/api/matches/${matchId}`);
+      if (String(matchId) === String(selectedIdRef.current)) {
+        setMatchDetail(data);
+      }
+    } catch {
+      // silent refresh error
+    }
+  }, []);
+
   const refreshScorecard = useCallback(async (matchId) => {
     if (!matchId) return;
     try {
       const data = await apiFetch(`/api/matches/${matchId}/scorecard`);
-      setScorecard(data);
+      if (String(matchId) === String(selectedIdRef.current)) {
+        setScorecard(data);
+      }
     } catch {
       // silent refresh error
     }
@@ -399,13 +444,15 @@ export default function App() {
   }, []);
 
   const refreshMatchState = useCallback(async () => {
-    if (!selectedId) return;
+    const id = selectedId;
+    if (!id) return;
     const res = await Promise.allSettled([
-      apiFetch(`/api/matches/${selectedId}`),
-      apiFetch(`/api/matches/${selectedId}/lineups`),
-      apiFetch(`/api/matches/${selectedId}/scorecard`),
+      apiFetch(`/api/matches/${id}`),
+      apiFetch(`/api/matches/${id}/lineups`),
+      apiFetch(`/api/matches/${id}/scorecard`),
       apiFetch('/api/matches'),
     ]);
+    if (String(id) !== String(selectedIdRef.current)) return;
     if (res[0].status === 'fulfilled') setMatchDetail(res[0].value);
     if (res[1].status === 'fulfilled') setLineups(res[1].value);
     if (res[2].status === 'fulfilled') setScorecard(res[2].value);
@@ -419,16 +466,23 @@ export default function App() {
         apiFetch(`/api/matches/${matchId}/predictions/summary`),
         apiFetch(`/api/matches/${matchId}/leaderboard`),
       ];
-      if (user) {
+      if (user && String(matchId) !== 'demo') {
         calls.push(apiFetch(`/api/matches/${matchId}/predictions/me`));
       }
       const res = await Promise.allSettled(calls);
+      if (String(matchId) !== String(selectedIdRef.current)) return;
       if (res[0].status === 'fulfilled') setPredSummary(res[0].value);
       if (res[1].status === 'fulfilled') setLeaderboard(res[1].value?.leaderboard || []);
-      if (res[2]?.status === 'fulfilled') setMyPreds(res[2].value || { total_points: 0, predictions: [] });
+      if (res[2]?.status === 'fulfilled') {
+        setMyPreds(res[2].value || { total_points: 0, predictions: [] });
+      }
     },
     [user]
   );
+  const refreshPredictionsRef = useRef(refreshPredictions);
+  useEffect(() => {
+    refreshPredictionsRef.current = refreshPredictions;
+  }, [refreshPredictions]);
 
   // 2. Load selected match bundle
   useEffect(() => {
@@ -444,6 +498,7 @@ export default function App() {
     setQaList([]);
     setOverSummary(null);
     clearFlash();
+    knownInningsRef.current = new Set();
     lastSeqRef.current = '0';
 
     async function loadBundle() {
@@ -462,11 +517,18 @@ export default function App() {
       if (results[0].status === 'fulfilled') setMatchDetail(results[0].value);
       if (results[1].status === 'fulfilled') {
         const list = results[1].value?.deliveries || [];
-        const merged = mergeDeliveries([], list);
-        setDeliveries(merged);
-        if (merged.length > 0) {
-          lastSeqRef.current = String(merged[0].seq);
-        } else if (results[1].value?.last_seq != null) {
+        // Merge with any deliveries that already arrived over WS during loadBundle
+        setDeliveries((prev) => {
+          const merged = mergeDeliveries(prev, list);
+          if (merged.length > 0 && Number(merged[0].seq) > Number(lastSeqRef.current || 0)) {
+            lastSeqRef.current = String(merged[0].seq);
+          }
+          return merged;
+        });
+        if (
+          results[1].value?.last_seq != null &&
+          Number(results[1].value.last_seq) > Number(lastSeqRef.current || 0)
+        ) {
           lastSeqRef.current = String(results[1].value.last_seq);
         }
       }
@@ -492,9 +554,9 @@ export default function App() {
     };
   }, [selectedId, showToast, clearFlash]);
 
-  // 3. Load signed-in user predictions for selected match
+  // 3. Load signed-in user predictions for selected DB-backed match
   useEffect(() => {
-    if (!selectedId || !user) {
+    if (!selectedId || !user || String(selectedId) === 'demo') {
       setMyPreds({ total_points: 0, predictions: [] });
       return;
     }
@@ -544,10 +606,14 @@ export default function App() {
         }
 
         if (msg.type === 'match_reset') {
+          // NOTE: Safe when ballSimulator.js clears its buffered deliveries on reset.
+          // If it retains previous-loop balls with monotonic seq, remove the reset to '0'.
           lastSeqRef.current = '0';
+          knownInningsRef.current = new Set();
           setDeliveries([]);
           setOverSummary(null);
           clearFlash();
+          fetchMatchDetail(selectedId);
           refreshScorecard(selectedId);
           return;
         }
@@ -581,41 +647,58 @@ export default function App() {
             if (isNewDelivery) {
               const meta = buildDeliveryMeta(d);
               const flashId = `${d.id ?? d.seq ?? 'ball'}-${Date.now()}`;
+              const showPopups = Boolean(notifPrefsRef.current?.flashPopups);
               if (d.is_wicket) {
-                showFlashRef.current({
-                  id: flashId,
-                  kind: 'wicket',
-                  badge: 'W',
-                  title: 'WICKET!',
-                  subtitle: d.commentary || 'Wicket falls!',
-                  meta,
-                });
+                if (showPopups) {
+                  showFlashRef.current({
+                    id: flashId,
+                    kind: 'wicket',
+                    badge: 'W',
+                    title: 'WICKET!',
+                    subtitle: d.commentary || 'Wicket falls!',
+                    meta,
+                  });
+                }
                 pushAlertRef.current('WICKET!', d.commentary || 'Wicket falls!', 'wickets', 'wicket', `w-${d.seq}`);
               } else if (Number(d.runs_bat) === 6) {
-                showFlashRef.current({
-                  id: flashId,
-                  kind: 'six',
-                  badge: '6',
-                  title: 'SIX!',
-                  subtitle: d.commentary || 'Over the boundary!',
-                  meta,
-                });
+                if (showPopups) {
+                  showFlashRef.current({
+                    id: flashId,
+                    kind: 'six',
+                    badge: '6',
+                    title: 'SIX!',
+                    subtitle: d.commentary || 'Over the boundary!',
+                    meta,
+                  });
+                }
                 pushAlertRef.current('SIX!', d.commentary || 'Over the boundary!', 'boundaries', 'six', `6-${d.seq}`);
               } else if (Number(d.runs_bat) === 4) {
-                showFlashRef.current({
-                  id: flashId,
-                  kind: 'four',
-                  badge: '4',
-                  title: 'FOUR!',
-                  subtitle: d.commentary || 'Boundary!',
-                  meta,
-                });
+                if (showPopups) {
+                  showFlashRef.current({
+                    id: flashId,
+                    kind: 'four',
+                    badge: '4',
+                    title: 'FOUR!',
+                    subtitle: d.commentary || 'Boundary!',
+                    meta,
+                  });
+                }
                 pushAlertRef.current('FOUR!', d.commentary || 'Boundary!', 'boundaries', 'four', `4-${d.seq}`);
               }
             }
           }
 
           if (snap) {
+            // Pick up a newly started innings (e.g., 2nd innings) right away
+            if (
+              snap.innings_number != null &&
+              knownInningsRef.current.size > 0 &&
+              !knownInningsRef.current.has(Number(snap.innings_number))
+            ) {
+              knownInningsRef.current.add(Number(snap.innings_number));
+              fetchMatchDetail(selectedId);
+            }
+
             setMatches((prev) =>
               prev.map((m) =>
                 String(m.id) === String(selectedId)
@@ -678,14 +761,18 @@ export default function App() {
 
         if (msg.type === 'lineup_updated') {
           apiFetch(`/api/matches/${selectedId}/lineups`)
-            .then(setLineups)
+            .then((data) => {
+              if (String(selectedId) === String(selectedIdRef.current)) {
+                setLineups(data);
+              }
+            })
             .catch(() => {});
           refreshScorecard(selectedId);
           return;
         }
 
         if (msg.type === 'over_complete') {
-          refreshPredictions(selectedId);
+          refreshPredictionsRef.current(selectedId);
           pushAlertRef.current(
             `Over ${msg.over_number || ''} complete`,
             msg.snapshot?.status_text || 'New over starting.',
@@ -700,7 +787,7 @@ export default function App() {
           showToast(
             `Over settled: ${msg.actual_runs} runs${msg.actual_wicket ? ' · Wicket!' : ''}`
           );
-          refreshPredictions(selectedId);
+          refreshPredictionsRef.current(selectedId);
           pushAlertRef.current(
             'Predictions settled',
             `Actual: ${msg.actual_runs} runs${msg.actual_wicket ? ' & wicket' : ''}`,
@@ -717,9 +804,7 @@ export default function App() {
             'matchStatus',
             'info'
           );
-          apiFetch(`/api/matches/${selectedId}`)
-            .then(setMatchDetail)
-            .catch(() => {});
+          fetchMatchDetail(selectedId);
           refreshMatches();
           refreshScorecard(selectedId);
           return;
@@ -751,10 +836,15 @@ export default function App() {
         }
 
         if (msg.type === 'over_summary') {
-          setOverSummary(msg.summary || msg);
+          const raw = msg.summary ?? msg;
+          const normalized =
+            typeof raw === 'string'
+              ? { over_number: msg.over_number, summary: raw }
+              : { ...raw, over_number: raw?.over_number ?? msg.over_number };
+          setOverSummary(normalized);
           pushAlertRef.current(
             'Over Summary',
-            msg.summary?.headline || 'AI recap ready',
+            normalized.headline || normalized.summary || 'AI recap ready',
             'overSummary',
             'info'
           );
@@ -784,9 +874,9 @@ export default function App() {
   }, [
     selectedId,
     reconnectTick,
+    fetchMatchDetail,
     refreshScorecard,
     refreshMatches,
-    refreshPredictions,
     showToast,
     clearFlash,
   ]);
@@ -837,8 +927,18 @@ export default function App() {
           : 'Live'
         : activeMatch?.status || 'Upcoming';
 
-  // Current / latest over strip
-  const latestBall = deliveries[0] || null;
+  // Current / latest over strip scoped to active innings
+  const latestBall = useMemo(() => {
+    if (activeInn?.innings_number == null) return deliveries[0] || null;
+    return (
+      deliveries.find(
+        (d) =>
+          d.innings_number == null ||
+          Number(d.innings_number) === Number(activeInn.innings_number)
+      ) || null
+    );
+  }, [deliveries, activeInn?.innings_number]);
+
   const currentOverBalls = useMemo(() => {
     if (!latestBall) return [];
     const targetInn = latestBall.innings_number;
@@ -909,7 +1009,9 @@ export default function App() {
     }
     setFieldMaps((prev) => {
       const key = (fm) =>
-        `${fm.innings_number ?? ''}-${fm.over_number ?? ''}-${fm.id ?? ''}`;
+        fm.id != null
+          ? `id-${fm.id}`
+          : `${fm.innings_number ?? ''}-${fm.over_number ?? ''}`;
       const nextKey = key(saved);
       const exists = prev.some((fm) => key(fm) === nextKey);
       return exists
@@ -1167,7 +1269,11 @@ export default function App() {
 
                 {overSummary && (
                   <div className="kb-over-summary-bar">
-                    <strong>Over {overSummary.over_number} recap:</strong>{' '}
+                    <strong>
+                      {overSummary.over_number != null
+                        ? `Over ${overSummary.over_number} recap:`
+                        : 'Over recap:'}
+                    </strong>{' '}
                     {overSummary.summary || overSummary.headline || JSON.stringify(overSummary)}
                   </div>
                 )}
@@ -1216,6 +1322,10 @@ export default function App() {
             ) : loadingMatch && !activeMatch ? (
               <div className="kb-pane">
                 <p className="kb-muted">Loading match…</p>
+              </div>
+            ) : !activeMatch ? (
+              <div className="kb-pane">
+                <p className="kb-muted">No match selected yet. Open All matches to pick one.</p>
               </div>
             ) : bottomTab === 'match' ? (
               <>

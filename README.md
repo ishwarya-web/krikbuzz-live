@@ -2,13 +2,15 @@
 
 A real-time cricket match center built with **React**, **Node.js / Express**, **PostgreSQL (Neon)**, **Redis (Upstash)**, **WebSockets (`ws`)**, and **Google Gemini (`@google/genai`)**.
 
-Fans can follow live ball-by-ball updates with sequence-based reconnect catch-up, inspect scorecards and Manhattan runs-per-over charts, explore pitch heat maps and wagon wheels, vote in over-by-over predictions, chat with live moderation, ask grounded match Q&A questions, and switch between English, Hindi, and Telugu. An always-live looping demo match (`id: demo`) runs automatically alongside database-backed matches and the role-gated admin scoring console.
+Designed as a **mobile-first scoreboard app** with a flip-plate score header, sticky 5-tab bottom navigation (`Match`, `Predict`, `Chat`, `Ask`, `Teams`), and a **Settings & Account** bottom sheet. Fans can follow live ball-by-ball updates with sequence-based reconnect catch-up, inspect scorecards and Manhattan runs-per-over charts, explore pitch heat maps and wagon wheels, vote in over-by-over predictions, chat with live moderation, ask grounded match Q&A questions, and switch between English, Hindi, and Telugu. An always-live looping demo match (`id: demo`) runs automatically alongside database-backed matches and the role-gated admin scoring console.
+
+Full-screen celebration pop-ups for 4s, 6s, and wickets (`MatchCanvasFlash`) are **off by default** and can be turned on from **Settings → Alerts**.
 
 ---
 
 ## Tech Stack
 
-- **Frontend:** React (ES modules / Vite layout), plain CSS with custom properties (light/dark scoreboard theme), raw SVG visualizations, `react-i18next` (`en`, `hi`, `te`), `motion/react`
+- **Frontend:** React (ES modules / Vite layout), plain CSS with custom properties (dark-by-default light/dark scoreboard theme), raw SVG visualizations, `react-i18next` (`en`, `hi`, `te`), `motion/react`
 - **Backend:** Node.js (ES modules), Express `^5.3.0`, `ws` `^8.23.4`, `bcryptjs` `^3.0.3`, `jsonwebtoken` `^9.0.3`
 - **Data & Realtime:** PostgreSQL (`pg` `^8.23.1`, Neon), Redis (`redis` `^6.4.0`, Upstash Pub/Sub + snapshot cache)
 - **AI:** Google Gemini via `@google/genai` `^3.12.0`
@@ -45,12 +47,17 @@ Fans can follow live ball-by-ball updates with sequence-based reconnect catch-up
 ├── frontend/
 │   ├── index.html                 # Google Fonts (incl. Devanagari/Telugu) + pre-paint theme script
 │   └── src/
-│       ├── App.jsx
-│       ├── index.css
+│       ├── api.js                 # REST fetch wrapper & JWT token helper
+│       ├── App.jsx                # Mobile-first shell, tabs, Settings sheet, WS sync
+│       ├── index.css              # Light/dark scoreboard theme & layout styles
 │       └── components/
-│           ├── ScorecardPanel.jsx
-│           ├── PlayerDrawer.jsx
-│           └── HeatMapPanel.jsx
+│           ├── AdminPanel.jsx     # Role-gated scoring, lineup, field map & match control
+│           ├── AuthModal.jsx      # Sign-in / sign-up modal
+│           ├── HeatMapPanel.jsx   # 4×5 pitch zone grid & 8-sector SVG wagon wheel
+│           ├── MatchCanvasFlash.jsx # Opt-in 4 / 6 / Wicket pop-up overlay
+│           ├── NotificationBell.jsx # Alert prefs, history, sound chimes & OS alerts
+│           ├── PlayerDrawer.jsx   # Player / team slide-over drawer
+│           └── ScorecardPanel.jsx # Innings scorecard & Manhattan SVG chart
 ├── README.md
 └── ARCHITECTURE.md
 ```
@@ -192,21 +199,24 @@ GEMINI_API_KEY=<REPLACE_WITH_GEMINI_API_KEY>
 
 | Feature | Status | Notes |
 | --- | --- | --- |
-| Live ball-by-ball feed (`/ws`) | Implemented | Monotonic `seq`, `sinceSeq` catch-up, `Map` deduplication |
-| Always-live demo simulator (`id: demo`) | Implemented | Loops 5-over T20-format matches every `2.5s` in memory; `demo` chat/predictions/Q&A writes are disabled |
-| Scorecard & Manhattan SVG chart | Implemented | Innings tabs, batting/bowling tables, extras, DNB, FOW, wicket markers, tooltips |
+| Mobile-first scoreboard UI | Implemented | Flip-plate score header, sticky 5-tab bottom bar (`Match`, `Predict`, `Chat`, `Ask`, `Teams`), Settings & Account bottom sheet |
+| Live ball-by-ball feed (`/ws`) | Implemented | Monotonic `seq` guard, `sinceSeq` catch-up, `Map` deduplication, `Promise.allSettled` loaders, exponential WS backoff with jitter |
+| `match_reset` UI clear on demo loop | Implemented | Clears deliveries, over summary, and active flash; resets `lastSeqRef` to `'0'`; refreshes scorecard |
+| Always-live demo simulator (`id: demo`) | Implemented | Loops 5-over T20-format matches every `2.5s` in memory; `demo` chat/predictions/Q&A/admin writes are disabled |
+| Scorecard & Manhattan SVG chart | Implemented | Innings tabs, batting/bowling tables, extras, DNB, FOW, wicket markers, tooltips, player & team links |
 | Heat Map & Wagon Wheel | Implemented | 4×5 pitch zone grid + 8-sector SVG wagon wheel; demo simulator emits matching zones |
 | Playing XI & Player/Team Drawer | Implemented | Slide-over modal with Escape/backdrop close, race-condition `cancelled` flag, live SR & Economy |
-| Light / Dark Scoreboard Theme | Implemented | Pre-paint `localStorage` script (`krikbuzz_theme`), CSS custom properties |
+| Light / Dark Scoreboard Theme | Implemented | Defaults to `dark`, pre-paint `localStorage` script (`krikbuzz_theme`), CSS custom properties |
 | Multilingual UI (`en`, `hi`, `te`) | Implemented | `react-i18next` + Devanagari/Telugu font fallbacks |
+| Opt-in 4 / 6 / Wicket pop-ups (`MatchCanvasFlash`) | Implemented | **Off by default** (`flashPopups: false` in `krikbuzz_notif_prefs`); toggle on in **Settings → Alerts** |
+| Alerts, chimes & browser notifications (`NotificationBell`) | Implemented | Browser OS pop-ups off by default (`enabled: false`); sound chimes and in-app alert history on by default |
 | Predictions & Leaderboard | Implemented | DB-backed matches via `/api/matches/:id/predictions` & `/leaderboard` (disabled on `demo`) |
 | Moderated Live Chat | Implemented | Holds flagged messages (`held_for_review`), broadcasts `chat_removed` (disabled on `demo`) |
 | Grounded Gemini Q&A & Over Summaries | Implemented | `ask_match` / `over_break` modes tagged with `grounded_seq` (disabled on `demo`) |
-| Admin Scoring Console | Implemented | Role-gated on `user.role === 'admin'` |
-| `match_reset` UI clear on demo loop | Planned / Optional | Add `match_reset` handler in `App.jsx` so prior-loop balls clear on reset |
+| Admin Scoring Console | Implemented | Role-gated on `user.role === 'admin'`; disabled on `demo`; creating a match opens it directly via `onMatchCreated` |
+| Saved field maps preload on refresh | Planned / Optional | `fieldMaps` initializes to `[]` in `App.jsx` and updates on save |
 | Automated test suite (`vitest` / `supertest`) | Planned | Packages installed; `backend/package.json` `test` script is still a placeholder |
 | Feed pagination / virtualization past 200 balls | Planned | `deliveries` API caps `limit` at `200` |
-| `Promise.allSettled` + WS backoff w/ jitter | Planned | Currently uses `Promise.all` on match load and fixed `2500ms` WS reconnect |
 | PWA + background Web Push alerts | Planned | Current alerts require an open browser tab |
 
 ---
@@ -232,7 +242,8 @@ Record the AI assistance actually used while building this project (expand with 
 | `<YYYY-MM-DD>` | `<TOOL_NAME>` | Initial app build | `<Add earlier scaffolding, Gemini Q&A, or i18n tasks if applicable>` | `<Review & fill in>` |
 | 2026-12-26 | Gemini | Frontend UI | Scoreboard theme and light/dark mode toggle across `index.html`, `index.css`, `App.jsx`, `ScorecardPanel.jsx`, and `PlayerDrawer.jsx` | Review styling in both themes and commit/push changes |
 | 2026-12-26 | Gemini | Demo simulator | Designed `ballSimulator.js`, `routes/demo.js`, and integration updates to `ws.js`, `matches.js`, and `server.js` matching `schema.sql` and `HeatMapPanel.jsx` zones | Wire files into repo, test `/api/matches/demo` and `/ws` catch-up locally |
-| 2026-12-26 | Gemini | Documentation & prep | Drafted `README.md`, `ARCHITECTURE.md`, and interview walkthrough notes | Fill in `.env.example` variable names, test logins, and earlier AI log entries |
+| 2026-12-26 | Gemini | Mobile-first UI & pop-up default | Wired `App.jsx` mobile-first shell, `Promise.allSettled`, WS backoff w/ jitter, `match_reset`, and opt-in `flashPopups: false` default for 4/6/wicket pop-ups | Run `npm run build`, verify toggle in **Settings → Alerts**, and test mobile layout |
+| 2026-12-26 | Gemini | Documentation & prep | Drafted and updated `README.md`, `ARCHITECTURE.md`, and interview walkthrough notes | Fill in `.env.example` variable names, test logins, and earlier AI log entries |
 
 ---
 
