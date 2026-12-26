@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { pool } from '../db/pool.js';
+import { demoSim } from '../demo/ballSimulator.js';
 
 export const matchesRouter = Router();
 
@@ -92,6 +93,14 @@ matchesRouter.get('/', async (req, res, next) => {
           ? calcRunRate(row.current_runs, row.current_legal_balls)
           : null,
     }));
+
+    const statusFilter =
+      req.query.status !== undefined
+        ? String(req.query.status).trim().toLowerCase()
+        : null;
+    if (!statusFilter || statusFilter === 'live') {
+      matches.unshift(demoSim.getSummary());
+    }
 
     res.json({ matches });
   } catch (err) {

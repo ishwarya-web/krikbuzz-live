@@ -1,6 +1,7 @@
 import { WebSocketServer } from 'ws';
 import { pool } from '../db/pool.js';
 import { redis } from '../db/redis.js';
+import { demoSim, DEMO_MATCH_ID } from '../demo/ballSimulator.js';
 
 const rooms = new Map();
 let subscriber = null;
@@ -8,7 +9,8 @@ let subscriberReady = false;
 let wss = null;
 
 function isValidId(raw) {
-  return /^\d+$/.test(String(raw ?? ''));
+  const s = String(raw ?? '');
+  return s === DEMO_MATCH_ID || /^\d+$/.test(s);
 }
 
 function sendJson(ws, payload) {
@@ -96,6 +98,19 @@ export async function cacheMatchSnapshot(matchId, snapshot) {
 }
 
 async function sendCatchup(ws, matchId, sinceSeq) {
+  if (String(matchId) === DEMO_MATCH_ID) {
+    const deliveries = demoSim.getDeliveries(sinceSeq, 100);
+    if (deliveries.length > 0) {
+      sendJson(ws, {
+        type: 'catchup',
+        match_id: DEMO_MATCH_ID,
+        since_seq: String(sinceSeq),
+        deliveries,
+      });
+    }
+    return;
+  }
+
   const { rows: deliveries } = await pool.query(
     `SELECT
        d.id,
@@ -167,6 +182,16 @@ export async function initWebSocket(server) {
   console.log('Redis Pub/Sub listening on match:*:events');
 
   wss = new WebSocketServer({ server, path: '/ws' });
+
+  // Uses broadcastToRoom directly to avoid burning Upstash Redis commands every 2.5s.
+  // If you later run multiple backend instances, swap broadcastToRoom -> publishMatchEvent on a single leader node.
+  demoSim.setBroadcast((matchId, event) => {
+    broadcastToRoom(matchId, {
+      ...event,
+      match_id: String(matchId),
+      ts: new Date().toISOString(),
+    });
+  });
 
   wss.on('connection', (ws) => {
     ws.isAlive = true;

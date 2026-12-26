@@ -10,12 +10,14 @@ import { connectRedis, redis } from './db/redis.js';
 import { authRouter } from './routes/auth.js';
 import { teamsRouter } from './routes/teams.js';
 import { playersRouter } from './routes/players.js';
+import { demoRouter } from './routes/demo.js';
 import { matchesRouter } from './routes/matches.js';
 import { adminRouter } from './routes/admin.js';
 import { predictionsRouter } from './routes/predictions.js';
 import { chatRouter } from './routes/chat.js';
 import { aiRouter } from './routes/ai.js';
 import { initWebSocket } from './realtime/ws.js';
+import { demoSim, loadDemoTeamsFromPool } from './demo/ballSimulator.js';
 
 const PORT = Number(process.env.PORT) || 4000;
 
@@ -46,6 +48,7 @@ app.get('/api/health', async (_req, res) => {
 app.use('/api/auth', authRouter);
 app.use('/api/teams', teamsRouter);
 app.use('/api/players', playersRouter);
+app.use('/api/matches/demo', demoRouter);
 app.use('/api/matches', matchesRouter);
 app.use('/api/matches', predictionsRouter);
 app.use('/api/matches', chatRouter);
@@ -88,6 +91,15 @@ app.use((err, _req, res, _next) => {
 
 export const server = http.createServer(app);
 
+function shutdown() {
+  demoSim.stop();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 2000).unref();
+}
+
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
+
 async function start() {
   try {
     await pool.query('SELECT 1');
@@ -98,9 +110,14 @@ async function start() {
 
     await initWebSocket(server);
 
+    const demoTeams = await loadDemoTeamsFromPool(pool);
+    demoSim.setTeams(demoTeams);
+    demoSim.start();
+    console.log('Demo ball simulator started (id: demo, interval: 2500ms)');
+
     server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Krikbuzz Live listening on http://0.0.0.0:${PORT}`);
-  });
+      console.log(`Krikbuzz Live listening on http://0.0.0.0:${PORT}`);
+    });
   } catch (err) {
     console.error('Failed to start server:', err.message);
     process.exit(1);
