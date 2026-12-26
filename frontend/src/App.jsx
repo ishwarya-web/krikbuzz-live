@@ -1,255 +1,264 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence } from 'motion/react';
 import { useTranslation } from 'react-i18next';
 import { apiFetch, getToken, setToken } from './api.js';
 import AuthModal from './components/AuthModal.jsx';
 import AdminPanel from './components/AdminPanel.jsx';
-import PlayingXIIntro from './components/PlayingXIIntro.jsx';
-import MatchCanvasFlash from './components/MatchCanvasFlash.jsx';
 import ScorecardPanel from './components/ScorecardPanel.jsx';
 import PlayerDrawer from './components/PlayerDrawer.jsx';
+import HeatMapPanel from './components/HeatMapPanel.jsx';
+import MatchCanvasFlash from './components/MatchCanvasFlash.jsx';
 import NotificationBell, {
   loadNotifPrefs,
   saveNotifPrefs,
   sendMatchNotification,
 } from './components/NotificationBell.jsx';
-import HeatMapPanel from './components/HeatMapPanel.jsx';
+
+const THEME_KEY = 'krikbuzz_theme';
+
+function readStoredTheme() {
+  try {
+    const v = localStorage.getItem(THEME_KEY);
+    return v === 'light' || v === 'dark' ? v : 'dark';
+  } catch {
+    return 'dark';
+  }
+}
 
 function mergeDeliveries(existing, incoming) {
   const map = new Map();
-  for (const d of existing) map.set(String(d.seq), d);
-  for (const d of incoming) map.set(String(d.seq), d);
+  for (const d of existing) {
+    if (d && d.seq != null) map.set(String(d.seq), d);
+  }
+  for (const d of incoming) {
+    if (d && d.seq != null) map.set(String(d.seq), d);
+  }
   return [...map.values()].sort((a, b) => Number(b.seq) - Number(a.seq));
 }
 
 function formatBallBadge(d) {
-  if (d.is_wicket) return { label: 'W', cls: 'ball-w' };
-  if (d.extra_type === 'wide') return { label: d.extras > 1 ? `${d.extras}Wd` : 'Wd', cls: 'ball-ex' };
-  if (d.extra_type === 'no_ball') return { label: 'Nb', cls: 'ball-ex' };
-  if (d.extra_type === 'bye') return { label: `${d.extras}B`, cls: 'ball-ex' };
-  if (d.extra_type === 'leg_bye') return { label: `${d.extras}Lb`, cls: 'ball-ex' };
-  if (d.extra_type === 'penalty') return { label: `${d.extras}P`, cls: 'ball-ex' };
-  if (d.runs_bat === 6) return { label: '6', cls: 'ball-6' };
-  if (d.runs_bat === 4) return { label: '4', cls: 'ball-4' };
-  return { label: String(d.runs_bat), cls: d.runs_bat === 0 ? 'ball-0' : 'ball-run' };
+  if (!d) return { label: '·', cls: 'is-dot' };
+  if (d.is_wicket) return { label: 'W', cls: 'is-wicket' };
+  if (d.extra_type === 'wide') {
+    const ex = Number(d.extras) || 1;
+    return { label: ex > 1 ? `${ex}Wd` : 'Wd', cls: 'is-extra' };
+  }
+  if (d.extra_type === 'no_ball') {
+    const total = (Number(d.runs_bat) || 0) + (Number(d.extras) || 1);
+    return { label: total > 1 ? `${total}Nb` : 'Nb', cls: 'is-extra' };
+  }
+  if (d.extra_type === 'bye') return { label: `${d.extras || 1}B`, cls: 'is-extra' };
+  if (d.extra_type === 'leg_bye') return { label: `${d.extras || 1}Lb`, cls: 'is-extra' };
+  if (d.extra_type === 'penalty') return { label: `${d.extras || 5}P`, cls: 'is-extra' };
+  const runs = Number(d.runs_bat) || 0;
+  if (runs === 6) return { label: '6', cls: 'is-six' };
+  if (runs === 4) return { label: '4', cls: 'is-four' };
+  if (runs === 0) return { label: '0', cls: 'is-dot' };
+  return { label: String(runs), cls: '' };
 }
 
-function FlipDigits({ value }) {
-  const str = String(value ?? 0);
-  const len = str.length;
+function teamColor(shortName = '') {
+  const palette = ['#008c99', '#1e5aa8', '#c0392b', '#0f766e', '#6d28d9', '#b45309'];
+  let hash = 0;
+  for (let i = 0; i < shortName.length; i += 1) {
+    hash = (hash * 31 + shortName.charCodeAt(i)) % palette.length;
+  }
+  return palette[Math.abs(hash) % palette.length];
+}
+
+function computePartnership(deliveriesDesc, activeInningsNumber) {
+  let runs = 0;
+  let balls = 0;
+  let found = false;
+  for (const d of deliveriesDesc) {
+    if (
+      activeInningsNumber != null &&
+      d.innings_number != null &&
+      Number(d.innings_number) !== Number(activeInningsNumber)
+    ) {
+      continue;
+    }
+    if (d.is_wicket) break;
+    found = true;
+    runs += (Number(d.runs_bat) || 0) + (Number(d.extras) || 0);
+    if (d.extra_type !== 'wide') balls += 1;
+  }
+  return found ? `${runs} (${balls})` : '0 (0)';
+}
+
+function computeRequiredRate(activeInn, totalOvers) {
+  if (!activeInn?.target_runs) return '—';
+  const needed = Math.max(0, Number(activeInn.target_runs) - Number(activeInn.runs || 0));
+  const maxBalls = (Number(totalOvers) || 20) * 6;
+  const remaining = Math.max(0, maxBalls - Number(activeInn.legal_balls || 0));
+  if (needed === 0) return '—';
+  if (remaining === 0) return '∞';
+  return (needed / (remaining / 6)).toFixed(2);
+}
+
+function formatClockTime(date = new Date()) {
+  try {
+    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
+function buildDeliveryMeta(d) {
+  const parts = [];
+  if (d?.over_number != null && d?.ball_in_over != null) {
+    parts.push(`Over ${d.over_number}.${d.ball_in_over}`);
+  }
+  if (d?.bowler_name && d?.batsman_name) {
+    parts.push(`${d.bowler_name} → ${d.batsman_name}`);
+  }
+  return parts.join(' · ');
+}
+
+function FlipPlate({ value, plateKey }) {
   return (
-    <span className="flip-group">
-      {str.split('').map((ch, idx) => {
-        const place = len - 1 - idx;
-        return (
-          <span key={`${place}-${ch}`} className="flip-plate flip-animate" aria-hidden="true">
-            {ch}
-          </span>
-        );
-      })}
+    <span key={plateKey} className="kb-flip-plate">
+      <span className="kb-rivet left" aria-hidden="true" />
+      <span className="kb-rivet right" aria-hidden="true" />
+      {value}
     </span>
   );
 }
 
-function ThemeIcon({ theme }) {
-  if (theme === 'dark') {
-    return (
-      <svg
-        width="17"
-        height="17"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2.2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-      >
-        <circle cx="12" cy="12" r="4" />
-        <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
-      </svg>
-    );
-  }
+function IconMatch() {
   return (
-    <svg
-      width="17"
-      height="17"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <line x1="9" y1="4" x2="9" y2="20" />
+      <line x1="15" y1="4" x2="15" y2="20" />
     </svg>
   );
 }
 
+function IconPredict() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="12" cy="12" r="9" />
+      <circle cx="12" cy="12" r="5" />
+      <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+    </svg>
+  );
+}
+
+function IconChat() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+    </svg>
+  );
+}
+
+function IconAsk() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M9.5 9.2a2.5 2.5 0 1 1 3.8 2.1c-.9.5-1.3 1-1.3 2" />
+      <circle cx="12" cy="17" r="0.8" fill="currentColor" />
+    </svg>
+  );
+}
+
+function IconTeams() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M20.4 7.5 16 4l-2 2h-4L8 4 3.6 7.5l2 3.5 2.4-1v10h8V10l2.4 1 2-3.5z" />
+    </svg>
+  );
+}
+
+function IconSliders() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+      <line x1="4" y1="7" x2="20" y2="7" />
+      <circle cx="9" cy="7" r="2" fill="currentColor" />
+      <line x1="4" y1="17" x2="20" y2="17" />
+      <circle cx="15" cy="17" r="2" fill="currentColor" />
+    </svg>
+  );
+}
+
+const SHEET_ALERT_TOGGLES = [
+  { key: 'wickets', label: 'Wicket alerts' },
+  { key: 'boundaries', label: '4s & 6s alerts' },
+  { key: 'overSummary', label: 'Over & summary alerts' },
+  { key: 'predictions', label: 'Predictions settled' },
+  { key: 'matchStatus', label: 'Match status alerts' },
+  { key: 'sound', label: 'Sound chime' },
+];
+
 export default function App() {
-  const { t, i18n } = useTranslation();
+  const { i18n } = useTranslation();
 
-  const [theme, setTheme] = useState(() => {
-    try {
-      const attr = document.documentElement.getAttribute('data-theme');
-      if (attr === 'dark' || attr === 'light') return attr;
-      const saved = localStorage.getItem('krikbuzz_theme');
-      if (saved === 'dark' || saved === 'light') return saved;
-    } catch {
-      // Ignore storage errors
-    }
-    return 'light';
-  });
+  // Theme & UI Navigation
+  const [theme, setTheme] = useState(readStoredTheme);
+  const [screen, setScreen] = useState('match'); // 'match' | 'matches'
+  const [bottomTab, setBottomTab] = useState('match'); // 'match' | 'predict' | 'chat' | 'ask' | 'teams' | 'admin'
+  const [matchSubTab, setMatchSubTab] = useState('feed'); // 'feed' | 'scorecard' | 'heatmap'
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
-  const [health, setHealth] = useState(null);
-  const [wsStatus, setWsStatus] = useState('connecting');
-  const [user, setUser] = useState(null);
-  const [showAuth, setShowAuth] = useState(false);
-
+  // Core Data
   const [matches, setMatches] = useState([]);
   const [teams, setTeams] = useState([]);
   const [players, setPlayers] = useState([]);
-  const [selectedId, setSelectedId] = useState(null);
+  const [selectedId, setSelectedId] = useState('');
   const [matchDetail, setMatchDetail] = useState(null);
+  const [deliveries, setDeliveries] = useState([]);
   const [lineups, setLineups] = useState(null);
   const [scorecard, setScorecard] = useState(null);
-  const [showIntro, setShowIntro] = useState(false);
-  const [flash, setFlash] = useState(null);
-  const [drawer, setDrawer] = useState(null);
-  const [deliveries, setDeliveries] = useState([]);
-  const [overSummary, setOverSummary] = useState(null);
-
-  const [mainTab, setMainTab] = useState('feed');
-  const [activeTab, setActiveTab] = useState('predictions');
-  const [toast, setToast] = useState(null);
-
-  // Notifications
-  const [notifPrefs, setNotifPrefs] = useState(loadNotifPrefs);
-  const [notifHistory, setNotifHistory] = useState([]);
-  const [unreadAlerts, setUnreadAlerts] = useState(0);
-
-  // Predictions
+  const [fieldMaps, setFieldMaps] = useState([]);
+  const [chatMessages, setChatMessages] = useState([]);
+  const [qaList, setQaList] = useState([]);
   const [predSummary, setPredSummary] = useState(null);
   const [myPreds, setMyPreds] = useState({ total_points: 0, predictions: [] });
   const [leaderboard, setLeaderboard] = useState([]);
-  const [predOver, setPredOver] = useState('');
-  const [predRuns, setPredRuns] = useState('8');
+
+  // Auth, Realtime & Alerts
+  const [user, setUser] = useState(null);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [drawer, setDrawer] = useState(null); // { mode: 'player', playerId } | { mode: 'team', teamId }
+  const [wsStatus, setWsStatus] = useState('connecting');
+  const [reconnectTick, setReconnectTick] = useState(0);
+  const [notifPrefs, setNotifPrefs] = useState(loadNotifPrefs);
+  const [notifHistory, setNotifHistory] = useState([]);
+  const [notifUnread, setNotifUnread] = useState(0);
+  const [overSummary, setOverSummary] = useState(null);
+  const [flash, setFlash] = useState(null);
+  const [toast, setToast] = useState(null);
+  const [loadingMatch, setLoadingMatch] = useState(false);
+
+  // Forms
+  const [predOver, setPredOver] = useState(1);
+  const [predRuns, setPredRuns] = useState(8);
   const [predWicket, setPredWicket] = useState(false);
-  const [predBusy, setPredBusy] = useState(false);
-
-  // Chat
-  const [chatMessages, setChatMessages] = useState([]);
   const [chatInput, setChatInput] = useState('');
-  const [chatBusy, setChatBusy] = useState(false);
+  const [qaMode, setQaMode] = useState('ask_match');
+  const [qaInput, setQaInput] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
-  // Gemini Q&A
-  const [qaList, setQaList] = useState([]);
-  const [qaQuestion, setQaQuestion] = useState('');
-  const [qaType, setQaType] = useState('ask_match');
-  const [qaBusy, setQaBusy] = useState(false);
-
+  // Refs for socket stability and timer cleanup
   const lastSeqRef = useRef('0');
+  const notifPrefsRef = useRef(notifPrefs);
+  const playerNameByIdRef = useRef(new Map());
   const toastTimerRef = useRef(null);
   const flashTimerRef = useRef(null);
-  const notifPrefsRef = useRef(notifPrefs);
-
-  const currentLang = (i18n.resolvedLanguage || 'en').split('-')[0];
-
-  useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
-    try {
-      localStorage.setItem('krikbuzz_theme', theme);
-    } catch {
-      // Ignore storage errors
-    }
-    const metaTheme = document.querySelector('meta[name="theme-color"]');
-    if (metaTheme) {
-      metaTheme.setAttribute('content', theme === 'dark' ? '#f0a814' : '#ffb61e');
-    }
-  }, [theme]);
-
-  const showToast = useCallback((message, kind = 'ok') => {
-    setToast({ message, kind });
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => setToast(null), 4000);
-  }, []);
 
   useEffect(() => {
     notifPrefsRef.current = notifPrefs;
     saveNotifPrefs(notifPrefs);
   }, [notifPrefs]);
 
-  const pushAlert = useCallback(
-    (category, { title, body, tag, kind = 'info' }, force = false) => {
-      const prefs = notifPrefsRef.current;
-      if (!force && !prefs[category]) return;
-
-      const entry = {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        title,
-        body,
-        kind,
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      };
-
-      setNotifHistory((prev) => [entry, ...prev].slice(0, 15));
-      setUnreadAlerts((c) => c + 1);
-      sendMatchNotification({ title, body, tag, kind, prefs });
-      if (force) showToast(`${title} — ${body}`, 'ok');
-    },
-    [showToast]
-  );
-
-  const pushAlertRef = useRef(pushAlert);
   useEffect(() => {
-    pushAlertRef.current = pushAlert;
-  }, [pushAlert]);
-
-  const triggerFlash = useCallback((payload) => {
-    setFlash(payload);
-    if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
-    flashTimerRef.current = setTimeout(() => setFlash(null), 2200);
-  }, []);
-
-  const openPlayerDrawer = useCallback((playerId) => {
-    if (!playerId) return;
-    setDrawer({ mode: 'player', playerId: String(playerId), teamId: null });
-  }, []);
-
-  const openTeamDrawer = useCallback((teamId) => {
-    if (!teamId) return;
-    setDrawer({ mode: 'team', playerId: null, teamId: String(teamId) });
-  }, []);
-
-  const handleIntroComplete = useCallback(() => {
-    if (selectedId) {
-      sessionStorage.setItem(`krikbuzz_intro_seen_${selectedId}`, '1');
+    document.documentElement.setAttribute('data-theme', theme);
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      // ignore storage errors
     }
-    setShowIntro(false);
-  }, [selectedId]);
-
-  const handleReplayIntro = useCallback(async () => {
-    if (!selectedId) return;
-    let current = lineups;
-    if (!current || String(current.match?.id) !== String(selectedId)) {
-      try {
-        current = await apiFetch(`/api/matches/${selectedId}/lineups`);
-        setLineups(current);
-      } catch (err) {
-        showToast(err.message, 'error');
-        return;
-      }
-    }
-    const hasPlayers =
-      (current?.team_a?.players?.length || 0) > 0 ||
-      (current?.team_b?.players?.length || 0) > 0;
-    if (!hasPlayers) {
-      showToast(i18n.t('toasts.noLineups'), 'error');
-      return;
-    }
-    setShowIntro(true);
-  }, [selectedId, lineups, showToast, i18n]);
+  }, [theme]);
 
   useEffect(() => {
     return () => {
@@ -260,316 +269,411 @@ export default function App() {
 
   const playerNameById = useMemo(() => {
     const map = new Map();
-    for (const p of players) map.set(String(p.id), p.name);
+    for (const p of players) {
+      map.set(String(p.id), p.name);
+    }
     return map;
   }, [players]);
 
-  // Boot: health, matches, teams, players, existing session
+  useEffect(() => {
+    playerNameByIdRef.current = playerNameById;
+  }, [playerNameById]);
+
+  const openPlayer = useCallback((id) => {
+    if (!id) return;
+    setDrawer({ mode: 'player', playerId: String(id) });
+  }, []);
+
+  const openTeam = useCallback((id) => {
+    if (!id) return;
+    setDrawer({ mode: 'team', teamId: String(id) });
+  }, []);
+
+  const showToast = useCallback((text, kind = 'info') => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast({ text, kind });
+    toastTimerRef.current = setTimeout(() => setToast(null), 3200);
+  }, []);
+
+  const clearFlash = useCallback(() => {
+    if (flashTimerRef.current) {
+      clearTimeout(flashTimerRef.current);
+      flashTimerRef.current = null;
+    }
+    setFlash(null);
+  }, []);
+
+  const showFlash = useCallback((payload) => {
+    if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
+    setFlash(payload);
+    flashTimerRef.current = setTimeout(() => {
+      setFlash(null);
+      flashTimerRef.current = null;
+    }, 3200);
+  }, []);
+  const showFlashRef = useRef(showFlash);
+  useEffect(() => {
+    showFlashRef.current = showFlash;
+  }, [showFlash]);
+
+  const pushAlert = useCallback((title, body, category, kind = 'info', tag) => {
+    const prefs = notifPrefsRef.current;
+    if (category && prefs?.[category] === false) return;
+
+    const item = {
+      id: `${Date.now()}-${Math.random()}`,
+      title,
+      body,
+      kind,
+      time: formatClockTime(),
+    };
+    setNotifHistory((prev) => [item, ...prev.slice(0, 19)]);
+    setNotifUnread((n) => n + 1);
+    sendMatchNotification({ title, body, tag, kind, prefs });
+  }, []);
+  const pushAlertRef = useRef(pushAlert);
+  useEffect(() => {
+    pushAlertRef.current = pushAlert;
+  }, [pushAlert]);
+
+  const isDemo = String(selectedId) === 'demo';
+
+  // 1. Boot load
   useEffect(() => {
     let cancelled = false;
-
     async function boot() {
-      try {
-        const [h, m, teamRes, p] = await Promise.all([
-          apiFetch('/api/health'),
-          apiFetch('/api/matches'),
-          apiFetch('/api/teams'),
-          apiFetch('/api/players'),
-        ]);
-        if (cancelled) return;
-        setHealth(h);
-        setTeams(teamRes.teams || []);
-        setPlayers(p.players || []);
-        const list = m.matches || [];
+      const results = await Promise.allSettled([
+        apiFetch('/api/health'),
+        apiFetch('/api/matches'),
+        apiFetch('/api/teams'),
+        apiFetch('/api/players'),
+      ]);
+      if (cancelled) return;
+      if (results[1].status === 'fulfilled') {
+        const list = results[1].value?.matches || [];
         setMatches(list);
         if (list.length > 0) {
-          setSelectedId(String(list[0].id));
+          setSelectedId((prev) => prev || String(list[0].id));
         }
-      } catch (err) {
-        if (!cancelled) showToast(i18n.t('toasts.startupFailed', { msg: err.message }), 'error');
+      }
+      if (results[2].status === 'fulfilled') {
+        setTeams(results[2].value?.teams || []);
+      }
+      if (results[3].status === 'fulfilled') {
+        setPlayers(results[3].value?.players || []);
       }
 
       if (getToken()) {
         try {
           const me = await apiFetch('/api/auth/me');
-          if (!cancelled) setUser(me.user);
+          if (!cancelled) setUser(me.user || me);
         } catch {
           setToken('');
           if (!cancelled) setUser(null);
         }
       }
     }
-
     boot();
     return () => {
       cancelled = true;
     };
-  }, [showToast, i18n]);
+  }, []);
 
   const refreshScorecard = useCallback(async (matchId) => {
     if (!matchId) return;
     try {
-      const sc = await apiFetch(`/api/matches/${matchId}/scorecard`);
-      setScorecard(sc);
+      const data = await apiFetch(`/api/matches/${matchId}/scorecard`);
+      setScorecard(data);
     } catch {
-      // Silent refresh
+      // silent refresh error
     }
   }, []);
 
-  const loadMatchBundle = useCallback(
-    async (matchId) => {
-      if (!matchId) return null;
-      try {
-        const [detail, delRes, chatRes, qaRes, sumRes, lbRes, lineupRes, scRes] =
-          await Promise.all([
-            apiFetch(`/api/matches/${matchId}`),
-            apiFetch(`/api/matches/${matchId}/deliveries?sinceSeq=0&limit=200`),
-            apiFetch(`/api/matches/${matchId}/chat?limit=50`),
-            apiFetch(`/api/matches/${matchId}/qa?limit=20`),
-            apiFetch(`/api/matches/${matchId}/predictions/summary`),
-            apiFetch(`/api/matches/${matchId}/leaderboard`),
-            apiFetch(`/api/matches/${matchId}/lineups`),
-            apiFetch(`/api/matches/${matchId}/scorecard`),
-          ]);
-
-        setMatchDetail(detail);
-        setLineups(lineupRes);
-        setScorecard(scRes);
-        const sorted = mergeDeliveries([], delRes.deliveries || []);
-        setDeliveries(sorted);
-        lastSeqRef.current = String(detail.match?.last_seq || (sorted[0]?.seq ?? '0'));
-        setChatMessages(chatRes.messages || []);
-        setQaList(qaRes.interactions || []);
-        setPredSummary(sumRes);
-        setPredOver(String(sumRes.over_number || ''));
-        setLeaderboard(lbRes.leaderboard || []);
-        return lineupRes;
-      } catch (err) {
-        showToast(err.message, 'error');
-        return null;
-      }
-    },
-    [showToast]
-  );
-
-  const loadPredictionPanels = useCallback(async (matchId) => {
-    if (!matchId) return;
+  const refreshMatches = useCallback(async () => {
     try {
-      const [sumRes, lbRes] = await Promise.all([
+      const data = await apiFetch('/api/matches');
+      setMatches(data?.matches || []);
+    } catch {
+      // silent
+    }
+  }, []);
+
+  const refreshMatchState = useCallback(async () => {
+    if (!selectedId) return;
+    const res = await Promise.allSettled([
+      apiFetch(`/api/matches/${selectedId}`),
+      apiFetch(`/api/matches/${selectedId}/lineups`),
+      apiFetch(`/api/matches/${selectedId}/scorecard`),
+      apiFetch('/api/matches'),
+    ]);
+    if (res[0].status === 'fulfilled') setMatchDetail(res[0].value);
+    if (res[1].status === 'fulfilled') setLineups(res[1].value);
+    if (res[2].status === 'fulfilled') setScorecard(res[2].value);
+    if (res[3].status === 'fulfilled') setMatches(res[3].value?.matches || []);
+  }, [selectedId]);
+
+  const refreshPredictions = useCallback(
+    async (matchId) => {
+      if (!matchId) return;
+      const calls = [
         apiFetch(`/api/matches/${matchId}/predictions/summary`),
         apiFetch(`/api/matches/${matchId}/leaderboard`),
-      ]);
-      setPredSummary(sumRes);
-      setPredOver(String(sumRes.over_number || ''));
-      setLeaderboard(lbRes.leaderboard || []);
-      if (getToken()) {
-        const mine = await apiFetch(`/api/matches/${matchId}/predictions/me`);
-        setMyPreds(mine);
+      ];
+      if (user) {
+        calls.push(apiFetch(`/api/matches/${matchId}/predictions/me`));
       }
-    } catch {
-      // Silent refresh
-    }
-  }, []);
+      const res = await Promise.allSettled(calls);
+      if (res[0].status === 'fulfilled') setPredSummary(res[0].value);
+      if (res[1].status === 'fulfilled') setLeaderboard(res[1].value?.leaderboard || []);
+      if (res[2]?.status === 'fulfilled') setMyPreds(res[2].value || { total_points: 0, predictions: [] });
+    },
+    [user]
+  );
 
-  const handleMatchCreated = useCallback(async (newMatch) => {
-    try {
-      const m = await apiFetch('/api/matches');
-      setMatches(m.matches || []);
-    } catch {
-      // Refresh fallback handled on next load
-    }
-    setSelectedId(String(newMatch.id));
-  }, []);
-
+  // 2. Load selected match bundle
   useEffect(() => {
     if (!selectedId) return;
     let cancelled = false;
+    setLoadingMatch(true);
+    setMatchDetail(null);
+    setDeliveries([]);
+    setLineups(null);
+    setScorecard(null);
+    setFieldMaps([]);
+    setChatMessages([]);
+    setQaList([]);
     setOverSummary(null);
-    setFlash(null);
-    setShowIntro(false);
-    if (activeTab === 'admin' && user?.role !== 'admin') {
-      setActiveTab('predictions');
-    }
-    loadMatchBundle(selectedId).then((lu) => {
-      if (cancelled || !lu) return;
-      const hasPlayers =
-        (lu.team_a?.players?.length || 0) > 0 ||
-        (lu.team_b?.players?.length || 0) > 0;
-      if (hasPlayers && !sessionStorage.getItem(`krikbuzz_intro_seen_${selectedId}`)) {
-        setShowIntro(true);
+    clearFlash();
+    lastSeqRef.current = '0';
+
+    async function loadBundle() {
+      const results = await Promise.allSettled([
+        apiFetch(`/api/matches/${selectedId}`),
+        apiFetch(`/api/matches/${selectedId}/deliveries?sinceSeq=0&limit=200`),
+        apiFetch(`/api/matches/${selectedId}/chat?limit=50`),
+        apiFetch(`/api/matches/${selectedId}/qa?limit=20`),
+        apiFetch(`/api/matches/${selectedId}/predictions/summary`),
+        apiFetch(`/api/matches/${selectedId}/leaderboard`),
+        apiFetch(`/api/matches/${selectedId}/lineups`),
+        apiFetch(`/api/matches/${selectedId}/scorecard`),
+      ]);
+      if (cancelled) return;
+
+      if (results[0].status === 'fulfilled') setMatchDetail(results[0].value);
+      if (results[1].status === 'fulfilled') {
+        const list = results[1].value?.deliveries || [];
+        const merged = mergeDeliveries([], list);
+        setDeliveries(merged);
+        if (merged.length > 0) {
+          lastSeqRef.current = String(merged[0].seq);
+        } else if (results[1].value?.last_seq != null) {
+          lastSeqRef.current = String(results[1].value.last_seq);
+        }
       }
-    });
+      if (results[2].status === 'fulfilled') setChatMessages(results[2].value?.messages || []);
+      if (results[3].status === 'fulfilled') setQaList(results[3].value?.interactions || []);
+      if (results[4].status === 'fulfilled') {
+        setPredSummary(results[4].value);
+        if (results[4].value?.over_number) setPredOver(results[4].value.over_number);
+      }
+      if (results[5].status === 'fulfilled') setLeaderboard(results[5].value?.leaderboard || []);
+      if (results[6].status === 'fulfilled') setLineups(results[6].value);
+      if (results[7].status === 'fulfilled') setScorecard(results[7].value);
+
+      if (results[0].status === 'rejected') {
+        showToast('Could not load match details.', 'error');
+      }
+      setLoadingMatch(false);
+    }
+
+    loadBundle();
     return () => {
       cancelled = true;
     };
-  }, [selectedId, loadMatchBundle]);
+  }, [selectedId, showToast, clearFlash]);
 
+  // 3. Load signed-in user predictions for selected match
   useEffect(() => {
     if (!selectedId || !user) {
       setMyPreds({ total_points: 0, predictions: [] });
       return;
     }
+    let cancelled = false;
     apiFetch(`/api/matches/${selectedId}/predictions/me`)
-      .then(setMyPreds)
+      .then((data) => {
+        if (!cancelled) setMyPreds(data || { total_points: 0, predictions: [] });
+      })
       .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [selectedId, user]);
 
-  // Real-time WebSocket subscription for the selected match (with reconnect + catchup)
+  // 4. WebSocket connection with exponential backoff + jitter
   useEffect(() => {
     if (!selectedId) return;
     let closed = false;
-    let ws = null;
     let retryTimer = null;
+    let ws = null;
+    let attempt = 0;
 
     function connect() {
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
+      if (closed) return;
+      setWsStatus('connecting');
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${proto}//${window.location.host}/ws`);
 
       ws.onopen = () => {
-        if (closed) return;
+        attempt = 0;
         setWsStatus('connected');
         ws.send(
           JSON.stringify({
             type: 'subscribe',
             matchId: selectedId,
-            sinceSeq: lastSeqRef.current,
+            sinceSeq: lastSeqRef.current || '0',
           })
         );
       };
 
-      ws.onmessage = (event) => {
-        if (closed) return;
+      ws.onmessage = (evt) => {
         let msg;
         try {
-          msg = JSON.parse(event.data);
+          msg = JSON.parse(evt.data);
         } catch {
           return;
         }
 
-        if (msg.type === 'catchup' && Array.isArray(msg.deliveries)) {
-          setDeliveries((prev) => mergeDeliveries(prev, msg.deliveries));
-          const maxSeq = msg.deliveries.reduce(
-            (acc, d) => (Number(d.seq) > Number(acc) ? String(d.seq) : acc),
-            lastSeqRef.current
-          );
-          lastSeqRef.current = maxSeq;
+        if (msg.type === 'match_reset') {
+          lastSeqRef.current = '0';
+          setDeliveries([]);
+          setOverSummary(null);
+          clearFlash();
           refreshScorecard(selectedId);
+          return;
         }
 
-        if (msg.type === 'delivery' && msg.delivery && msg.snapshot) {
-          const s = msg.snapshot;
+        if (msg.type === 'catchup') {
+          const batch = msg.deliveries || [];
+          if (batch.length > 0) {
+            setDeliveries((prev) => {
+              const merged = mergeDeliveries(prev, batch);
+              if (merged.length > 0 && Number(merged[0].seq) > Number(lastSeqRef.current || 0)) {
+                lastSeqRef.current = String(merged[0].seq);
+              }
+              return merged;
+            });
+            refreshScorecard(selectedId);
+          }
+          return;
+        }
+
+        if (msg.type === 'delivery') {
           const d = msg.delivery;
-          lastSeqRef.current = String(d.seq);
+          const snap = msg.snapshot;
+          const seqNum = d?.seq != null ? Number(d.seq) : null;
+          const isNewDelivery = seqNum == null || seqNum > Number(lastSeqRef.current || 0);
+          if (isNewDelivery && seqNum != null) {
+            lastSeqRef.current = String(d.seq);
+          }
 
-          setDeliveries((prev) => mergeDeliveries(prev, [d]));
-          refreshScorecard(selectedId);
+          if (d) {
+            setDeliveries((prev) => mergeDeliveries(prev, [d]));
+            if (isNewDelivery) {
+              const meta = buildDeliveryMeta(d);
+              const flashId = `${d.id ?? d.seq ?? 'ball'}-${Date.now()}`;
+              if (d.is_wicket) {
+                showFlashRef.current({
+                  id: flashId,
+                  kind: 'wicket',
+                  badge: 'W',
+                  title: 'WICKET!',
+                  subtitle: d.commentary || 'Wicket falls!',
+                  meta,
+                });
+                pushAlertRef.current('WICKET!', d.commentary || 'Wicket falls!', 'wickets', 'wicket', `w-${d.seq}`);
+              } else if (Number(d.runs_bat) === 6) {
+                showFlashRef.current({
+                  id: flashId,
+                  kind: 'six',
+                  badge: '6',
+                  title: 'SIX!',
+                  subtitle: d.commentary || 'Over the boundary!',
+                  meta,
+                });
+                pushAlertRef.current('SIX!', d.commentary || 'Over the boundary!', 'boundaries', 'six', `6-${d.seq}`);
+              } else if (Number(d.runs_bat) === 4) {
+                showFlashRef.current({
+                  id: flashId,
+                  kind: 'four',
+                  badge: '4',
+                  title: 'FOUR!',
+                  subtitle: d.commentary || 'Boundary!',
+                  meta,
+                });
+                pushAlertRef.current('FOUR!', d.commentary || 'Boundary!', 'boundaries', 'four', `4-${d.seq}`);
+              }
+            }
+          }
 
-          if (d.is_wicket) {
-            triggerFlash({
-              id: `${d.seq}-${Date.now()}`,
-              kind: 'wicket',
-              badge: i18n.t('flash.outBadge'),
-              title: i18n.t('flash.wicketTitle'),
-              subtitle: `${d.dismissed_player_name || d.batsman_name} (${String(d.wicket_type || 'out').replace(/_/g, ' ')})`,
-              meta: `${d.bowler_name} • ${i18n.t('overWord')} ${d.over_number}.${d.ball_in_over}`,
-            });
-            pushAlertRef.current?.('wickets', {
-              title: `WICKET! ${d.dismissed_player_name || d.batsman_name}`,
-              body: `${d.bowler_name} • ${String(d.wicket_type || 'out').replace(/_/g, ' ')} • ${s.batting_team_short} ${s.runs}/${s.wickets} (${s.overs})`,
-              tag: `ball-${s.match_id}-${d.seq}`,
-              kind: 'wicket',
-            });
-          } else if (Number(d.runs_bat) === 6) {
-            triggerFlash({
-              id: `${d.seq}-${Date.now()}`,
-              kind: 'six',
-              badge: '6',
-              title: i18n.t('flash.sixTitle'),
-              subtitle: i18n.t('flash.sixSub', {
-                batter: d.batsman_name,
-                bowler: d.bowler_name,
-              }),
-              meta: `${i18n.t('overWord')} ${d.over_number}.${d.ball_in_over} • ${s.batting_team_short} ${s.runs}/${s.wickets}`,
-            });
-            pushAlertRef.current?.('boundaries', {
-              title: `SIX! ${d.batsman_name}`,
-              body: `Off ${d.bowler_name} • ${s.batting_team_short} ${s.runs}/${s.wickets} (${s.overs})`,
-              tag: `ball-${s.match_id}-${d.seq}`,
-              kind: 'six',
-            });
-          } else if (Number(d.runs_bat) === 4) {
-            triggerFlash({
-              id: `${d.seq}-${Date.now()}`,
-              kind: 'four',
-              badge: '4',
-              title: i18n.t('flash.fourTitle'),
-              subtitle: i18n.t('flash.fourSub', {
-                batter: d.batsman_name,
-                bowler: d.bowler_name,
-              }),
-              meta: `${i18n.t('overWord')} ${d.over_number}.${d.ball_in_over} • ${s.batting_team_short} ${s.runs}/${s.wickets}`,
-            });
-            pushAlertRef.current?.('boundaries', {
-              title: `FOUR! ${d.batsman_name}`,
-              body: `Off ${d.bowler_name} • ${s.batting_team_short} ${s.runs}/${s.wickets} (${s.overs})`,
-              tag: `ball-${s.match_id}-${d.seq}`,
-              kind: 'four',
+          if (snap) {
+            setMatches((prev) =>
+              prev.map((m) =>
+                String(m.id) === String(selectedId)
+                  ? {
+                      ...m,
+                      current_runs: snap.runs,
+                      current_wickets: snap.wickets,
+                      current_overs: snap.overs,
+                      current_run_rate: snap.run_rate,
+                      status: snap.status ?? m.status,
+                      status_text: snap.status_text ?? m.status_text,
+                    }
+                  : m
+              )
+            );
+            setMatchDetail((prev) => {
+              if (!prev) return prev;
+              const nameLookup = playerNameByIdRef.current;
+              const updatedInnings = (prev.innings || []).map((inn) =>
+                Number(inn.innings_number) === Number(snap.innings_number)
+                  ? {
+                      ...inn,
+                      runs: snap.runs,
+                      wickets: snap.wickets,
+                      legal_balls: snap.legal_balls,
+                      extras: snap.extras,
+                      overs: snap.overs,
+                      run_rate: snap.run_rate,
+                      striker_id: snap.striker_id ?? inn.striker_id,
+                      striker_name:
+                        (snap.striker_id && nameLookup.get(String(snap.striker_id))) ||
+                        inn.striker_name,
+                      non_striker_id: snap.non_striker_id ?? inn.non_striker_id,
+                      non_striker_name:
+                        (snap.non_striker_id && nameLookup.get(String(snap.non_striker_id))) ||
+                        inn.non_striker_name,
+                      current_bowler_id: snap.current_bowler_id ?? inn.current_bowler_id,
+                      current_bowler_name:
+                        (snap.current_bowler_id && nameLookup.get(String(snap.current_bowler_id))) ||
+                        inn.current_bowler_name,
+                    }
+                  : inn
+              );
+              return {
+                ...prev,
+                match: {
+                  ...prev.match,
+                  status: snap.status ?? prev.match.status,
+                  status_text: snap.status_text ?? prev.match.status_text,
+                  last_seq: snap.last_seq ?? prev.match.last_seq,
+                },
+                innings: updatedInnings,
+              };
             });
           }
 
-          setMatches((prev) =>
-            prev.map((m) =>
-              String(m.id) === String(s.match_id)
-                ? {
-                    ...m,
-                    current_runs: s.runs,
-                    current_wickets: s.wickets,
-                    current_overs: s.overs,
-                    current_run_rate: s.run_rate,
-                    status: s.status,
-                    status_text: s.status_text,
-                    last_seq: s.last_seq,
-                  }
-                : m
-            )
-          );
-
-          setMatchDetail((prev) => {
-            if (!prev || String(prev.match?.id) !== String(s.match_id)) return prev;
-            const nextInnings = prev.innings.map((inn) =>
-              Number(inn.innings_number) === Number(s.innings_number)
-                ? {
-                    ...inn,
-                    runs: s.runs,
-                    wickets: s.wickets,
-                    legal_balls: s.legal_balls,
-                    extras: s.extras,
-                    overs: s.overs,
-                    run_rate: s.run_rate,
-                    striker_id: s.striker_id,
-                    non_striker_id: s.non_striker_id,
-                    current_bowler_id: s.current_bowler_id,
-                    striker_name:
-                      playerNameById.get(String(s.striker_id)) || inn.striker_name,
-                    non_striker_name:
-                      playerNameById.get(String(s.non_striker_id)) || inn.non_striker_name,
-                    current_bowler_name:
-                      playerNameById.get(String(s.current_bowler_id)) || inn.current_bowler_name,
-                  }
-                : inn
-            );
-            return {
-              ...prev,
-              match: {
-                ...prev.match,
-                status: s.status,
-                status_text: s.status_text,
-                last_seq: s.last_seq,
-                winner_team_id: s.winner_team_id,
-              },
-              innings: nextInnings,
-            };
-          });
+          refreshScorecard(selectedId);
+          return;
         }
 
         if (msg.type === 'lineup_updated') {
@@ -577,92 +681,97 @@ export default function App() {
             .then(setLineups)
             .catch(() => {});
           refreshScorecard(selectedId);
+          return;
         }
 
         if (msg.type === 'over_complete') {
-          loadPredictionPanels(selectedId);
-          pushAlertRef.current?.('overSummary', {
-            title: `Over ${msg.over_number} complete`,
-            body: msg.snapshot
-              ? `${msg.snapshot.batting_team_short} ${msg.snapshot.runs}/${msg.snapshot.wickets} (${msg.snapshot.overs})`
-              : 'Over finished',
-            tag: `over-${selectedId}-${msg.over_number}`,
-            kind: 'info',
-          });
+          refreshPredictions(selectedId);
+          pushAlertRef.current(
+            `Over ${msg.over_number || ''} complete`,
+            msg.snapshot?.status_text || 'New over starting.',
+            'overSummary',
+            'info',
+            `ov-${msg.over_number || ''}`
+          );
+          return;
         }
 
         if (msg.type === 'predictions_settled') {
           showToast(
-            i18n.t(
-              msg.actual_wicket ? 'toasts.overSettledWicket' : 'toasts.overSettled',
-              { over: msg.over_number, runs: msg.actual_runs }
-            ),
-            'ok'
+            `Over settled: ${msg.actual_runs} runs${msg.actual_wicket ? ' · Wicket!' : ''}`
           );
-          loadPredictionPanels(selectedId);
-          pushAlertRef.current?.('predictions', {
-            title: `Over ${msg.over_number} predictions settled`,
-            body: `Actual: ${msg.actual_runs} runs${msg.actual_wicket ? ' + Wicket' : ''}`,
-            tag: `pred-${selectedId}-${msg.over_number}`,
-            kind: 'info',
-          });
+          refreshPredictions(selectedId);
+          pushAlertRef.current(
+            'Predictions settled',
+            `Actual: ${msg.actual_runs} runs${msg.actual_wicket ? ' & wicket' : ''}`,
+            'predictions',
+            'info'
+          );
+          return;
         }
 
         if (msg.type === 'match_status') {
-          pushAlertRef.current?.('matchStatus', {
-            title: `Match ${String(msg.status || 'update').toUpperCase()}`,
-            body: msg.status_text || 'Match status updated',
-            tag: `status-${selectedId}-${msg.status || 'update'}`,
-            kind: 'info',
-          });
+          pushAlertRef.current(
+            'Match update',
+            msg.status_text || msg.status || 'Status changed',
+            'matchStatus',
+            'info'
+          );
           apiFetch(`/api/matches/${selectedId}`)
-            .then((detail) => setMatchDetail(detail))
+            .then(setMatchDetail)
             .catch(() => {});
-          apiFetch('/api/matches')
-            .then((m) => setMatches(m.matches || []))
-            .catch(() => {});
+          refreshMatches();
           refreshScorecard(selectedId);
+          return;
         }
 
         if (msg.type === 'chat_message' && msg.message) {
-          setChatMessages((prev) => {
-            if (prev.some((m) => String(m.id) === String(msg.message.id))) return prev;
-            return [...prev, msg.message];
-          });
+          setChatMessages((prev) =>
+            prev.some((m) => String(m.id) === String(msg.message.id))
+              ? prev
+              : [...prev, msg.message]
+          );
+          return;
         }
 
-        if (msg.type === 'chat_removed' && msg.message_id) {
+        if (msg.type === 'chat_removed') {
           setChatMessages((prev) =>
             prev.filter((m) => String(m.id) !== String(msg.message_id))
           );
+          return;
         }
 
         if (msg.type === 'qa_answered' && msg.interaction) {
-          setQaList((prev) => {
-            if (prev.some((q) => String(q.id) === String(msg.interaction.id))) return prev;
-            return [msg.interaction, ...prev];
-          });
+          setQaList((prev) =>
+            prev.some((q) => String(q.id) === String(msg.interaction.id))
+              ? prev
+              : [msg.interaction, ...prev]
+          );
+          return;
         }
 
         if (msg.type === 'over_summary') {
-          setOverSummary(msg);
-          pushAlertRef.current?.('overSummary', {
-            title: `Over ${msg.over_number} summary (${msg.runs}r, ${msg.wickets}w)`,
-            body: msg.summary || 'AI over summary ready',
-            tag: `over-${selectedId}-${msg.over_number}`,
-            kind: 'info',
-          });
+          setOverSummary(msg.summary || msg);
+          pushAlertRef.current(
+            'Over Summary',
+            msg.summary?.headline || 'AI recap ready',
+            'overSummary',
+            'info'
+          );
         }
       };
 
       ws.onclose = () => {
         if (closed) return;
         setWsStatus('disconnected');
-        retryTimer = setTimeout(connect, 2500);
+        const delay = Math.min(15000, 1500 * Math.pow(1.6, attempt));
+        const jitter = delay * (0.8 + Math.random() * 0.4);
+        attempt += 1;
+        retryTimer = setTimeout(connect, jitter);
       };
 
       ws.onerror = () => {
-        if (!closed) setWsStatus('error');
+        ws?.close();
       };
     }
 
@@ -670,931 +779,1182 @@ export default function App() {
     return () => {
       closed = true;
       if (retryTimer) clearTimeout(retryTimer);
-      if (ws) ws.close();
+      ws?.close();
     };
-  }, [selectedId, playerNameById, loadPredictionPanels, refreshScorecard, showToast, triggerFlash, i18n]);
+  }, [
+    selectedId,
+    reconnectTick,
+    refreshScorecard,
+    refreshMatches,
+    refreshPredictions,
+    showToast,
+    clearFlash,
+  ]);
+
+  // Derived active match/innings data
+  const activeMatch =
+    matchDetail?.match || matches.find((m) => String(m.id) === String(selectedId)) || null;
+  const inningsList = matchDetail?.innings || [];
+  const activeInn = inningsList.length > 0 ? inningsList[inningsList.length - 1] : null;
+  const scorecardInn = useMemo(() => {
+    const list = scorecard?.innings || [];
+    if (list.length === 0) return null;
+    if (activeInn) {
+      return (
+        list.find((i) => Number(i.innings_number) === Number(activeInn.innings_number)) ||
+        list[list.length - 1]
+      );
+    }
+    return list[list.length - 1];
+  }, [scorecard, activeInn]);
+
+  const runsStr = String(activeInn?.runs ?? activeMatch?.current_runs ?? 0);
+  const wktsStr = String(activeInn?.wickets ?? activeMatch?.current_wickets ?? 0);
+  const oversStr = activeInn?.overs ?? activeMatch?.current_overs ?? '0.0';
+  const runRateStr = activeInn?.run_rate ?? activeMatch?.current_run_rate ?? '0.00';
+  const reqRateStr = computeRequiredRate(activeInn, activeMatch?.total_overs);
+  const partnershipStr = useMemo(
+    () => computePartnership(deliveries, activeInn?.innings_number),
+    [deliveries, activeInn]
+  );
+
+  const battingShort = activeInn?.batting_team_short || activeMatch?.team_a_short || 'TBD';
+  const battingName =
+    activeInn?.batting_team_name || activeMatch?.team_a_name || activeMatch?.title || 'Match';
+  const bowlingName = activeInn?.bowling_team_name || activeMatch?.team_b_name || '';
+  const heroSubtitle = activeInn?.target_runs
+    ? `chasing ${activeInn.target_runs}${bowlingName ? ` against ${bowlingName}` : ''}`
+    : bowlingName
+      ? `vs ${bowlingName} · ${activeMatch?.venue || ''}`
+      : activeMatch?.venue || '';
+
+  const statusLabel =
+    activeMatch?.status === 'completed'
+      ? 'Result'
+      : activeMatch?.status === 'live'
+        ? isDemo
+          ? 'Demo · Live'
+          : 'Live'
+        : activeMatch?.status || 'Upcoming';
+
+  // Current / latest over strip
+  const latestBall = deliveries[0] || null;
+  const currentOverBalls = useMemo(() => {
+    if (!latestBall) return [];
+    const targetInn = latestBall.innings_number;
+    const targetOver = latestBall.over_number;
+    return deliveries
+      .filter(
+        (d) =>
+          Number(d.innings_number) === Number(targetInn) &&
+          Number(d.over_number) === Number(targetOver)
+      )
+      .sort((a, b) => Number(a.seq) - Number(b.seq));
+  }, [deliveries, latestBall]);
+
+  const currentOverRuns = useMemo(
+    () =>
+      currentOverBalls.reduce(
+        (sum, d) => sum + (Number(d.runs_bat) || 0) + (Number(d.extras) || 0),
+        0
+      ),
+    [currentOverBalls]
+  );
+
+  const displayOverHeading = useMemo(() => {
+    const lb = Number(activeInn?.legal_balls || 0);
+    if (lb === 0 && !latestBall) return 'Waiting for first ball';
+    if (lb > 0 && lb % 6 === 0) return `Over ${lb / 6} finished`;
+    return `Over ${Math.floor(lb / 6) + 1}`;
+  }, [activeInn, latestBall]);
+
+  const creaseBatters = useMemo(() => {
+    const list = scorecardInn?.batting || [];
+    const atCrease = list.filter((b) => b.is_at_crease);
+    return atCrease.length > 0 ? atCrease : list.slice(-2);
+  }, [scorecardInn]);
+
+  const activeBowlerRow = useMemo(() => {
+    const list = scorecardInn?.bowling || [];
+    if (!activeInn?.current_bowler_id) return list[list.length - 1] || null;
+    return (
+      list.find((bw) => String(bw.player_id) === String(activeInn.current_bowler_id)) ||
+      list[list.length - 1] ||
+      null
+    );
+  }, [scorecardInn, activeInn]);
+
+  // Actions
+  const selectMatch = useCallback((id) => {
+    setSelectedId(String(id));
+    setScreen('match');
+    setBottomTab('match');
+  }, []);
+
+  const handleMatchCreated = useCallback(
+    (createdMatch) => {
+      refreshMatches();
+      if (createdMatch?.id != null) {
+        selectMatch(createdMatch.id);
+      }
+    },
+    [refreshMatches, selectMatch]
+  );
+
+  const handleFieldMapSaved = useCallback((saved) => {
+    if (!saved) return;
+    if (Array.isArray(saved)) {
+      setFieldMaps(saved);
+      return;
+    }
+    setFieldMaps((prev) => {
+      const key = (fm) =>
+        `${fm.innings_number ?? ''}-${fm.over_number ?? ''}-${fm.id ?? ''}`;
+      const nextKey = key(saved);
+      const exists = prev.some((fm) => key(fm) === nextKey);
+      return exists
+        ? prev.map((fm) => (key(fm) === nextKey ? saved : fm))
+        : [...prev, saved];
+    });
+  }, []);
+
+  const handleTestAlert = useCallback(() => {
+    pushAlert(
+      'Test alert',
+      'Krikbuzz Live alerts and chimes are working.',
+      null,
+      'four',
+      'krikbuzz-test'
+    );
+    showToast('Test alert sent.', 'ok');
+  }, [pushAlert, showToast]);
 
   function handleLogout() {
     setToken('');
     setUser(null);
-    if (activeTab === 'admin') setActiveTab('predictions');
-    showToast(t('toasts.signedOut'), 'ok');
+    if (bottomTab === 'admin') setBottomTab('match');
+    setSettingsOpen(false);
+    showToast('Signed out.');
   }
 
-  async function handlePredictionSubmit(e) {
+  async function handlePredictSubmit(e) {
     e.preventDefault();
-    if (!user) {
-      setShowAuth(true);
-      return;
-    }
-    setPredBusy(true);
+    if (!user) return setAuthOpen(true);
+    if (isDemo) return showToast('Predictions are disabled on the looping demo match.', 'error');
+    setSubmitting(true);
     try {
-      const body = {
-        predicted_runs: Number(predRuns),
-        predicted_wicket: predWicket,
-      };
-      if (predOver) body.over_number = Number(predOver);
-
-      const data = await apiFetch(`/api/matches/${selectedId}/predictions`, {
+      await apiFetch(`/api/matches/${selectedId}/predictions`, {
         method: 'POST',
-        body: JSON.stringify(body),
-      });
-      showToast(
-        t('toasts.predSaved', {
-          over: data.prediction.over_number,
-          runs: data.prediction.predicted_runs,
+        body: JSON.stringify({
+          over_number: Number(predOver),
+          predicted_runs: Number(predRuns),
+          predicted_wicket: Boolean(predWicket),
         }),
-        'ok'
-      );
-      loadPredictionPanels(selectedId);
+      });
+      showToast('Prediction saved!', 'ok');
+      refreshPredictions(selectedId);
     } catch (err) {
-      showToast(err.message, 'error');
+      showToast(err.message || 'Could not save prediction.', 'error');
     } finally {
-      setPredBusy(false);
+      setSubmitting(false);
     }
   }
 
   async function handleChatSubmit(e) {
     e.preventDefault();
-    if (!user) {
-      setShowAuth(true);
-      return;
-    }
+    if (!user) return setAuthOpen(true);
+    if (isDemo) return showToast('Chat is disabled on the looping demo match.', 'error');
     const body = chatInput.trim();
     if (!body) return;
-    setChatBusy(true);
+    setSubmitting(true);
     try {
       const data = await apiFetch(`/api/matches/${selectedId}/chat`, {
         method: 'POST',
         body: JSON.stringify({ body }),
       });
       setChatInput('');
-      if (data.held_for_review) {
-        showToast(
-          t('toasts.heldModeration', {
-            reason: data.message?.moderation_reason || t('toasts.flagged'),
-          }),
-          'error'
+      if (data?.held_for_review) {
+        showToast(`Held for review: ${data.moderation_reason || 'flagged content'}`, 'error');
+      } else if (data?.message) {
+        setChatMessages((prev) =>
+          prev.some((m) => String(m.id) === String(data.message.id))
+            ? prev
+            : [...prev, data.message]
         );
       }
     } catch (err) {
-      showToast(err.message, 'error');
+      showToast(err.message || 'Could not send message.', 'error');
     } finally {
-      setChatBusy(false);
+      setSubmitting(false);
     }
   }
 
-  async function handleQaSubmit(e) {
+  async function handleAskSubmit(e) {
     e.preventDefault();
-    if (!user) {
-      setShowAuth(true);
-      return;
-    }
-    const question = qaQuestion.trim();
+    if (!user) return setAuthOpen(true);
+    if (isDemo) return showToast('AI Q&A is disabled on the looping demo match.', 'error');
+    const question = qaInput.trim();
     if (!question) return;
-    setQaBusy(true);
+    setSubmitting(true);
     try {
       const data = await apiFetch(`/api/matches/${selectedId}/ask`, {
         method: 'POST',
-        body: JSON.stringify({ question, qa_type: qaType }),
+        body: JSON.stringify({ question, qa_type: qaMode }),
       });
-      setQaQuestion('');
-      setQaList((prev) => {
-        if (prev.some((q) => String(q.id) === String(data.interaction.id))) return prev;
-        return [data.interaction, ...prev];
-      });
-      showToast(t('toasts.answeredUsing', { model: data.model }), 'ok');
+      setQaInput('');
+      if (data?.interaction) {
+        setQaList((prev) =>
+          prev.some((q) => String(q.id) === String(data.interaction.id))
+            ? prev
+            : [data.interaction, ...prev]
+        );
+      }
+      if (data?.model) showToast(`Answered by ${data.model}`, 'ok');
     } catch (err) {
-      showToast(err.message, 'error');
+      showToast(err.message || 'Could not answer question.', 'error');
     } finally {
-      setQaBusy(false);
+      setSubmitting(false);
     }
   }
 
-  const getBattingShort = (m) => {
-    if (String(m.batting_team_id) === String(m.team_a_id)) return m.team_a_short;
-    if (String(m.batting_team_id) === String(m.team_b_id)) return m.team_b_short;
-    return '';
-  };
-
-  const activeMatch = matchDetail?.match || null;
-  const innings = matchDetail?.innings || [];
-  const activeInnings =
-    innings.find((i) => Number(i.innings_number) === Number(activeMatch?.current_innings)) ||
-    innings[innings.length - 1] ||
-    null;
-  const recentStrip = deliveries.slice(0, 12).reverse();
-
-  // Pull live crease figures directly from scorecard when available (guards against stale match switch)
-  const activeScorecardInn = useMemo(() => {
-    if (!activeInnings || !activeMatch) return null;
-    if (scorecard?.match?.id && String(scorecard.match.id) !== String(activeMatch.id)) {
-      return null;
-    }
-    const scInns = scorecard?.innings || [];
-    return (
-      scInns.find((i) => Number(i.innings_number) === Number(activeInnings.innings_number)) || null
-    );
-  }, [scorecard, activeInnings, activeMatch]);
-
-  const strikerStats = useMemo(() => {
-    if (!activeScorecardInn || !activeInnings?.striker_id) return null;
-    return (
-      activeScorecardInn.batting?.find(
-        (b) => String(b.player_id) === String(activeInnings.striker_id)
-      ) || null
-    );
-  }, [activeScorecardInn, activeInnings?.striker_id]);
-
-  const nonStrikerStats = useMemo(() => {
-    if (!activeScorecardInn || !activeInnings?.non_striker_id) return null;
-    return (
-      activeScorecardInn.batting?.find(
-        (b) => String(b.player_id) === String(activeInnings.non_striker_id)
-      ) || null
-    );
-  }, [activeScorecardInn, activeInnings?.non_striker_id]);
-
-  const bowlerStats = useMemo(() => {
-    if (!activeScorecardInn || !activeInnings?.current_bowler_id) return null;
-    return (
-      activeScorecardInn.bowling?.find(
-        (bw) => String(bw.player_id) === String(activeInnings.current_bowler_id)
-      ) || null
-    );
-  }, [activeScorecardInn, activeInnings?.current_bowler_id]);
-
-  const wsLabel =
+  const syncLinkLabel =
     wsStatus === 'connected'
-      ? 'Live Feed'
+      ? `Synced · #${lastSeqRef.current}`
       : wsStatus === 'connecting'
-        ? 'Connecting'
-        : 'Reconnecting';
+        ? 'Connecting…'
+        : 'Reconnect stream';
 
   return (
-    <div className="app-shell">
-      <header className="topbar">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true">
-            KB
-            <span className="brand-dot" />
-          </span>
-          <h1>Krikbuzz Live</h1>
-        </div>
-
-        <div className="top-right">
-          <select
-            className="lang-select"
-            aria-label="Language"
-            value={currentLang}
-            onChange={(e) => i18n.changeLanguage(e.target.value)}
-          >
-            <option value="en">English</option>
-            <option value="hi">हिंदी</option>
-            <option value="te">తెలుగు</option>
-          </select>
-
-          <button
-            type="button"
-            className="theme-toggle-btn"
-            onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
-            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-            title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-          >
-            <ThemeIcon theme={theme} />
-          </button>
-
-          <NotificationBell
-            prefs={notifPrefs}
-            onChange={setNotifPrefs}
-            history={notifHistory}
-            unread={unreadAlerts}
-            onOpen={() => setUnreadAlerts(0)}
-            onClearHistory={() => setNotifHistory([])}
-            onTest={() =>
-              pushAlert(
-                'wickets',
-                {
-                  title: 'Test alert: Krikbuzz Live',
-                  body: 'Notifications and sound chime are wired up.',
-                  tag: 'krikbuzz-test',
-                  kind: 'six',
-                },
-                true
-              )
-            }
-          />
-
-          <div className="user-bar">
-            {user ? (
-              <>
-                <span className="user-name">{user.name}</span>
-                <span className="role-tag">
-                  {t(`roles.${user.role}`, { defaultValue: user.role })}
-                </span>
-                <button type="button" className="btn-ghost" onClick={handleLogout}>
-                  {t('signOut')}
-                </button>
-              </>
-            ) : (
-              <button type="button" className="btn-primary" onClick={() => setShowAuth(true)}>
-                {t('signIn')}
+    <div className="kb-stage">
+      <div className="kb-phone">
+        <div className="kb-scroll-area">
+          {/* ========= YELLOW SCOREBOARD HEADER ========= */}
+          <header className={`kb-hero ${screen === 'matches' ? 'kb-hero-compact' : ''}`}>
+            <div className="kb-hero-top">
+              <button
+                type="button"
+                className="kb-brand"
+                onClick={() => {
+                  setScreen('match');
+                  setBottomTab('match');
+                }}
+              >
+                <span
+                  className={`kb-live-dot ${
+                    wsStatus === 'connected'
+                      ? ''
+                      : wsStatus === 'connecting'
+                        ? 'is-connecting'
+                        : 'is-disconnected'
+                  }`}
+                  title={`Live feed: ${wsStatus}`}
+                />
+                <span>Krikbuzz Live</span>
               </button>
-            )}
-          </div>
-        </div>
-      </header>
 
-      {toast && <div className={`toast ${toast.kind}`}>{toast.message}</div>}
-
-      <section className="matches-strip">
-        {matches.map((m) => {
-          const hasScore = m.current_runs !== null && m.current_runs !== undefined;
-          const isSelected = String(m.id) === String(selectedId);
-          return (
-            <button
-              key={m.id}
-              type="button"
-              className={`match-card ${isSelected ? 'selected' : ''}`}
-              onClick={() => setSelectedId(String(m.id))}
-            >
-              <div className="card-head">
-                <span className="format-tag">
-                  {m.format} • {m.total_overs} {t('ovShort')}
-                </span>
-                <span className={`badge ${m.status}`}>
-                  {t(`status.${m.status}`, { defaultValue: m.status })}
-                </span>
-              </div>
-              <h3>{m.title}</h3>
-              <p className="venue-sm">{m.venue}</p>
-              {hasScore && (
-                <div className="mini-score">
-                  {getBattingShort(m)} {m.current_runs}/{m.current_wickets}{' '}
-                  <span>
-                    ({m.current_overs} {t('ovShort')} • {t('rr')} {m.current_run_rate})
-                  </span>
-                </div>
-              )}
-              <p className="status-line-sm">{m.status_text}</p>
-            </button>
-          );
-        })}
-      </section>
-
-      {activeMatch && (
-        <>
-          <section className="hero-board">
-            <div className="hero-top">
-              <div>
-                <div className="hero-badge-row">
-                  <span className={`badge ${activeMatch.status}`}>
-                    {t(`status.${activeMatch.status}`, { defaultValue: activeMatch.status })}
-                  </span>
-                  <span
-                    className={`ws-pill ws-${wsStatus}`}
-                    title={health ? `API OK` : `Connection: ${wsStatus}`}
+              <div className="kb-hero-actions">
+                {user?.role === 'admin' && (
+                  <button
+                    type="button"
+                    className="kb-admin-pill"
+                    onClick={() => {
+                      setScreen('match');
+                      setBottomTab('admin');
+                    }}
                   >
-                    <span className="ws-dot" />
-                    {wsLabel}
-                  </span>
-                  <button type="button" className="btn-replay" onClick={handleReplayIntro}>
-                    {t('replayLineup')}
+                    Admin
                   </button>
-                </div>
-                <h2 className="hero-title">{activeMatch.title}</h2>
-                <p className="hero-sub">
-                  {activeMatch.venue}
-                  {activeMatch.toss_winner_short
-                    ? ` • ${t('tossLine', {
-                        team: activeMatch.toss_winner_short,
-                        decision: t(`tossDecision.${activeMatch.toss_decision}`, {
-                          defaultValue: activeMatch.toss_decision,
-                        }),
-                      })}`
-                    : ''}
-                </p>
+                )}
+                <button
+                  type="button"
+                  className="kb-underlined-btn"
+                  onClick={() => setScreen((s) => (s === 'matches' ? 'match' : 'matches'))}
+                >
+                  {screen === 'matches' ? 'Back to match' : 'All matches'}
+                </button>
+                <button
+                  type="button"
+                  className="kb-icon-btn"
+                  aria-label="Settings and account"
+                  onClick={() => setSettingsOpen(true)}
+                >
+                  <IconSliders />
+                </button>
               </div>
-
-              {activeInnings ? (
-                <div className="hero-score-box">
-                  <div
-                    className="hero-score"
-                    aria-label={`${activeInnings.batting_team_short} ${activeInnings.runs} for ${activeInnings.wickets}`}
-                  >
-                    <span className="board-team-code" aria-hidden="true">
-                      {activeInnings.batting_team_short}
-                    </span>
-                    <span className="flip-score" aria-hidden="true">
-                      <FlipDigits value={activeInnings.runs} />
-                      <span className="flip-slash">/</span>
-                      <FlipDigits value={activeInnings.wickets} />
-                    </span>
-                  </div>
-                  <div className="board-meta-chips">
-                    <span className="meta-chip">
-                      <strong>{activeInnings.overs}</strong> {t('ovShort')}
-                    </span>
-                    <span className="meta-chip">
-                      {t('rr')} <strong>{activeInnings.run_rate}</strong>
-                    </span>
-                    <span className="meta-chip">
-                      {t('extras')} <strong>{activeInnings.extras}</strong>
-                    </span>
-                    {activeInnings.target_runs ? (
-                      <span className="meta-chip">
-                        {t('target')} <strong>{activeInnings.target_runs}</strong>
-                      </span>
-                    ) : null}
-                  </div>
-                </div>
-              ) : (
-                <div className="hero-meta">{t('matchNotStarted')}</div>
-              )}
             </div>
 
-            <p className="hero-status">{activeMatch.status_text}</p>
+            {screen === 'match' && activeMatch && (
+              <>
+                <div className="kb-team-row">
+                  <div className="kb-team-left">
+                    <div
+                      className="kb-team-crest"
+                      style={{ background: teamColor(battingShort) }}
+                    >
+                      {battingShort.slice(0, 3)}
+                    </div>
+                    <div className="kb-team-info">
+                      <div className="kb-team-name">{battingName}</div>
+                      <div className="kb-team-sub">{heroSubtitle}</div>
+                    </div>
+                  </div>
+                  <div className="kb-hero-badge">{statusLabel}</div>
+                </div>
 
-            {activeInnings && (
-              <div className="crease-grid">
-                <div className="crease-cell is-striker">
-                  <span className="crease-label">{t('striker')} *</span>
-                  <div className="crease-val-row">
-                    {activeInnings.striker_id ? (
-                      <button
-                        type="button"
-                        className="player-link"
-                        onClick={() => openPlayerDrawer(activeInnings.striker_id)}
-                      >
-                        {activeInnings.striker_name || '—'}
-                      </button>
-                    ) : (
-                      <strong>—</strong>
-                    )}
-                    {strikerStats && (
-                      <span className="crease-stat">
-                        {strikerStats.runs} ({strikerStats.balls})
-                      </span>
-                    )}
+                {/* Flip-plate digits */}
+                <div
+                  className="kb-flip-row"
+                  aria-label={`Score ${runsStr} for ${wktsStr} in ${oversStr} overs`}
+                >
+                  <div className="kb-flip-group">
+                    {runsStr.split('').map((ch, i) => (
+                      <FlipPlate key={`r-${i}`} plateKey={`r-${i}-${ch}`} value={ch} />
+                    ))}
+                  </div>
+                  <span className="kb-flip-slash">/</span>
+                  <div className="kb-flip-group">
+                    {wktsStr.split('').map((ch, i) => (
+                      <FlipPlate key={`w-${i}`} plateKey={`w-${i}-${ch}`} value={ch} />
+                    ))}
+                  </div>
+                  <div className="kb-overs-stack">
+                    <span className="kb-overs-val">{oversStr}</span>
+                    <span className="kb-overs-lbl">overs</span>
                   </div>
                 </div>
 
-                <div className="crease-cell">
-                  <span className="crease-label">{t('nonStriker')}</span>
-                  <div className="crease-val-row">
-                    {activeInnings.non_striker_id ? (
-                      <button
-                        type="button"
-                        className="player-link"
-                        onClick={() => openPlayerDrawer(activeInnings.non_striker_id)}
-                      >
-                        {activeInnings.non_striker_name || '—'}
-                      </button>
-                    ) : (
-                      <strong>—</strong>
-                    )}
-                    {nonStrikerStats && (
-                      <span className="crease-stat">
-                        {nonStrikerStats.runs} ({nonStrikerStats.balls})
-                      </span>
-                    )}
+                <div className="kb-hero-status">
+                  {activeMatch.status_text || activeMatch.title}
+                </div>
+
+                <div className="kb-hero-meta">
+                  <div className="kb-meta-stats">
+                    <div className="kb-meta-item">
+                      <span className="kb-meta-lbl">Run rate</span>
+                      <span className="kb-meta-val">{runRateStr}</span>
+                    </div>
+                    <div className="kb-meta-item">
+                      <span className="kb-meta-lbl">Required</span>
+                      <span className="kb-meta-val">{reqRateStr}</span>
+                    </div>
+                    <div className="kb-meta-item">
+                      <span className="kb-meta-lbl">Partnership</span>
+                      <span className="kb-meta-val">{partnershipStr}</span>
+                    </div>
                   </div>
+
+                  <button
+                    type="button"
+                    className="kb-underlined-btn"
+                    onClick={() => {
+                      setReconnectTick((n) => n + 1);
+                      showToast('Syncing live stream…');
+                    }}
+                  >
+                    {syncLinkLabel}
+                  </button>
                 </div>
 
-                <div className="crease-cell">
-                  <span className="crease-label">{t('bowler')}</span>
-                  <div className="crease-val-row">
-                    {activeInnings.current_bowler_id ? (
-                      <button
-                        type="button"
-                        className="player-link"
-                        onClick={() => openPlayerDrawer(activeInnings.current_bowler_id)}
-                      >
-                        {activeInnings.current_bowler_name || '—'}
-                      </button>
-                    ) : (
-                      <strong>—</strong>
-                    )}
-                    {bowlerStats && (
-                      <span className="crease-stat">
-                        {bowlerStats.wickets}-{bowlerStats.runs_conceded} ({bowlerStats.overs})
+                {inningsList.length > 1 && (
+                  <div className="kb-inn-pills">
+                    {inningsList.map((inn) => (
+                      <span key={inn.id || inn.innings_number} className="kb-inn-pill">
+                        {inn.batting_team_short} {inn.runs}/{inn.wickets} ({inn.overs})
                       </span>
-                    )}
+                    ))}
                   </div>
-                </div>
-              </div>
-            )}
+                )}
 
-            {innings.length > 1 && (
-              <div className="innings-strip">
-                {innings.map((inn) => (
-                  <span key={inn.id} className="inn-pill">
-                    {t('innShort', { num: inn.innings_number })}: {inn.batting_team_short}{' '}
-                    {inn.runs}/{inn.wickets} ({inn.overs} {t('ovShort')})
-                  </span>
-                ))}
-              </div>
+                {overSummary && (
+                  <div className="kb-over-summary-bar">
+                    <strong>Over {overSummary.over_number} recap:</strong>{' '}
+                    {overSummary.summary || overSummary.headline || JSON.stringify(overSummary)}
+                  </div>
+                )}
+              </>
             )}
+          </header>
 
-            {overSummary && (
-              <div className="summary-banner">
-                <strong>{t('aiOverSummary', { over: overSummary.over_number })}</strong> (
-                {t('runsWkts', { runs: overSummary.runs, wickets: overSummary.wickets })}):{' '}
-                {overSummary.summary}
-              </div>
-            )}
-          </section>
-
-          <div className="center-grid">
-            <section className="panel">
-              <div className="panel-head">
-                <div className="main-tabs">
-                  <button
-                    type="button"
-                    className={`tab-btn ${mainTab === 'feed' ? 'active' : ''}`}
-                    onClick={() => setMainTab('feed')}
-                  >
-                    {t('liveFeed')}
-                  </button>
-                  <button
-                    type="button"
-                    className={`tab-btn ${mainTab === 'scorecard' ? 'active' : ''}`}
-                    onClick={() => setMainTab('scorecard')}
-                  >
-                    {t('scorecard')}
-                  </button>
-                  <button
-                    type="button"
-                    className={`tab-btn ${mainTab === 'heatmap' ? 'active' : ''}`}
-                    onClick={() => setMainTab('heatmap')}
-                  >
-                    {t('heatMap', { defaultValue: 'Heat Map' })}
-                  </button>
-                  <button
-                    type="button"
-                    className={`tab-btn ${mainTab === 'lineup' ? 'active' : ''}`}
-                    onClick={() => setMainTab('lineup')}
-                  >
-                    {t('playingXI')}
-                  </button>
-                </div>
-                {mainTab === 'feed' && (
-                  <span className="format-tag">
-                    {t('eventsCount', { count: deliveries.length })}
-                  </span>
+          {/* ========= BODY CONTENT ========= */}
+          <main className="kb-body">
+            {screen === 'matches' ? (
+              <div className="kb-pane">
+                <h3 style={{ margin: 0, fontSize: 16, fontWeight: 800 }}>All Matches</h3>
+                {matches.length === 0 ? (
+                  <p className="kb-muted">No matches available yet.</p>
+                ) : (
+                  matches.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      className={`kb-match-card ${String(m.id) === String(selectedId) ? 'selected' : ''}`}
+                      onClick={() => selectMatch(m.id)}
+                    >
+                      <div className="kb-match-top">
+                        <span>
+                          {m.format} · {m.total_overs} overs
+                        </span>
+                        <span
+                          className={`kb-status-pill ${
+                            String(m.id) === 'demo' ? 'demo' : m.status
+                          }`}
+                        >
+                          {String(m.id) === 'demo' ? 'Demo Live' : m.status}
+                        </span>
+                      </div>
+                      <div className="kb-match-title">{m.title}</div>
+                      {m.current_runs != null && (
+                        <div className="kb-match-score">
+                          {m.current_runs}/{m.current_wickets ?? 0} ({m.current_overs ?? '0.0'} ov)
+                        </div>
+                      )}
+                      <div className="kb-match-sub">{m.status_text || m.venue}</div>
+                    </button>
+                  ))
                 )}
               </div>
+            ) : loadingMatch && !activeMatch ? (
+              <div className="kb-pane">
+                <p className="kb-muted">Loading match…</p>
+              </div>
+            ) : bottomTab === 'match' ? (
+              <>
+                {/* Sub-tabs right below yellow hero */}
+                <div className="kb-subtabs" role="tablist">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={matchSubTab === 'feed'}
+                    className={`kb-subtab ${matchSubTab === 'feed' ? 'active' : ''}`}
+                    onClick={() => setMatchSubTab('feed')}
+                  >
+                    Ball by ball
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={matchSubTab === 'scorecard'}
+                    className={`kb-subtab ${matchSubTab === 'scorecard' ? 'active' : ''}`}
+                    onClick={() => setMatchSubTab('scorecard')}
+                  >
+                    Scorecard
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={matchSubTab === 'heatmap'}
+                    className={`kb-subtab ${matchSubTab === 'heatmap' ? 'active' : ''}`}
+                    onClick={() => setMatchSubTab('heatmap')}
+                  >
+                    Heat map
+                  </button>
+                </div>
 
-              {mainTab === 'feed' && (
-                <>
-                  {recentStrip.length > 0 && (
-                    <div className="recent-balls-bar">
-                      <span className="recent-label">Recent</span>
-                      <div className="recent-balls">
-                        {recentStrip.map((d) => {
-                          const b = formatBallBadge(d);
+                {matchSubTab === 'feed' && (
+                  <div className="kb-pane">
+                    <div className="kb-over-head">
+                      <span className="kb-over-title">{displayOverHeading}</span>
+                      <span className="kb-over-runs">{currentOverRuns} runs</span>
+                    </div>
+
+                    {currentOverBalls.length > 0 && (
+                      <div className="kb-ball-row" aria-label="Current over deliveries">
+                        {currentOverBalls.map((d) => {
+                          const badge = formatBallBadge(d);
                           return (
                             <span
-                              key={d.seq}
-                              className={`ball-chip ${b.cls}`}
-                              title={`${t('overWord')} ${d.over_number}.${d.ball_in_over}: ${d.commentary}`}
+                              key={d.id || d.seq}
+                              className={`kb-ball-chip ${badge.cls}`}
+                              title={d.commentary}
                             >
-                              {b.label}
+                              {badge.label}
                             </span>
                           );
                         })}
                       </div>
-                    </div>
-                  )}
+                    )}
 
-                  {deliveries.length === 0 ? (
-                    <p className="muted-sm">{t('noDeliveries')}</p>
-                  ) : (
-                    <div className="feed-list">
+                    {latestBall ? (
+                      <p className="kb-latest-comm">{latestBall.commentary}</p>
+                    ) : (
+                      <p className="kb-muted">Waiting for the next delivery…</p>
+                    )}
+
+                    {/* Compact Crease Table */}
+                    {(creaseBatters.length > 0 || activeBowlerRow) && (
+                      <>
+                        <div className="kb-divider" />
+                        {creaseBatters.length > 0 && (
+                          <table className="kb-mini-table">
+                            <thead>
+                              <tr>
+                                <th>Batting</th>
+                                <th>R</th>
+                                <th>B</th>
+                                <th>4s</th>
+                                <th>6s</th>
+                                <th>SR</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {creaseBatters.map((b) => (
+                                <tr key={b.player_id}>
+                                  <td>
+                                    <button
+                                      type="button"
+                                      className="kb-player-link"
+                                      onClick={() => openPlayer(b.player_id)}
+                                    >
+                                      {b.name}
+                                      {b.is_on_strike ? ' *' : ''}
+                                    </button>
+                                  </td>
+                                  <td>{b.runs}</td>
+                                  <td>{b.balls}</td>
+                                  <td>{b.fours}</td>
+                                  <td>{b.sixes}</td>
+                                  <td>{Math.round(Number(b.strike_rate) || 0)}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        )}
+                        {activeBowlerRow && (
+                          <table className="kb-mini-table">
+                            <thead>
+                              <tr>
+                                <th>Bowling</th>
+                                <th>O</th>
+                                <th>M</th>
+                                <th>R</th>
+                                <th>W</th>
+                                <th>ECO</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              <tr>
+                                <td>
+                                  <button
+                                    type="button"
+                                    className="kb-player-link"
+                                    onClick={() => openPlayer(activeBowlerRow.player_id)}
+                                  >
+                                    {activeBowlerRow.name}
+                                  </button>
+                                </td>
+                                <td>{activeBowlerRow.overs}</td>
+                                <td>{activeBowlerRow.maidens}</td>
+                                <td>{activeBowlerRow.runs_conceded}</td>
+                                <td>{activeBowlerRow.wickets}</td>
+                                <td>{activeBowlerRow.economy}</td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        )}
+                      </>
+                    )}
+
+                    <div className="kb-divider" />
+                    <div className="kb-feed-header">
+                      <span>Commentary feed</span>
+                      <span>{deliveries.length} balls</span>
+                    </div>
+
+                    <div className="kb-feed-list">
                       {deliveries.map((d) => {
-                        const b = formatBallBadge(d);
+                        const badge = formatBallBadge(d);
                         return (
-                          <article key={d.seq} className="feed-item">
-                            <div className="feed-ov">
+                          <div key={d.id || d.seq} className="kb-feed-row">
+                            <span className="kb-feed-ov">
                               {d.over_number}.{d.ball_in_over}
-                            </div>
-                            <span className={`ball-chip ${b.cls}`}>{b.label}</span>
-                            <div className="feed-body">
-                              <p className="feed-text">{d.commentary}</p>
-                              <div className="feed-meta">
-                                <button
-                                  type="button"
-                                  className="player-link"
-                                  onClick={() => openPlayerDrawer(d.bowler_id)}
-                                >
-                                  {d.bowler_name}
-                                </button>{' '}
-                                {t('to')}{' '}
-                                <button
-                                  type="button"
-                                  className="player-link"
-                                  onClick={() => openPlayerDrawer(d.batsman_id)}
-                                >
-                                  {d.batsman_name}
-                                </button>{' '}
-                                • seq #{d.seq}
+                            </span>
+                            <span className={`kb-ball-chip sm ${badge.cls}`}>{badge.label}</span>
+                            <div className="kb-feed-body">
+                              <p className="kb-feed-comm">{d.commentary}</p>
+                              <div className="kb-feed-meta">
+                                {d.bowler_name && (
+                                  <button
+                                    type="button"
+                                    className="kb-player-link"
+                                    style={{ fontSize: 11.5 }}
+                                    onClick={() => openPlayer(d.bowler_id)}
+                                  >
+                                    {d.bowler_name}
+                                  </button>
+                                )}
+                                <span>→</span>
+                                {d.batsman_name && (
+                                  <button
+                                    type="button"
+                                    className="kb-player-link"
+                                    style={{ fontSize: 11.5 }}
+                                    onClick={() => openPlayer(d.batsman_id)}
+                                  >
+                                    {d.batsman_name}
+                                  </button>
+                                )}
+                                <span>· #{d.seq}</span>
                               </div>
                             </div>
-                          </article>
+                          </div>
                         );
                       })}
                     </div>
+                  </div>
+                )}
+
+                {matchSubTab === 'scorecard' && (
+                  <div className="kb-pane scorecard-wrap">
+                    <ScorecardPanel
+                      scorecard={scorecard}
+                      onSelectPlayer={openPlayer}
+                      onSelectTeam={openTeam}
+                    />
+                  </div>
+                )}
+
+                {matchSubTab === 'heatmap' && (
+                  <div className="kb-pane">
+                    <HeatMapPanel deliveries={deliveries} innings={inningsList} />
+                  </div>
+                )}
+              </>
+            ) : bottomTab === 'predict' ? (
+              <div className="kb-pane">
+                <div className="kb-card">
+                  <h4 className="kb-card-title">
+                    <span>Crowd Pulse · Over {predSummary?.over_number ?? predOver}</span>
+                  </h4>
+                  <div className="kb-stat-row">
+                    <div className="kb-stat-box">
+                      <div className="kb-stat-val">{predSummary?.total_predictions ?? 0}</div>
+                      <div className="kb-stat-lbl">Votes</div>
+                    </div>
+                    <div className="kb-stat-box">
+                      <div className="kb-stat-val">
+                        {predSummary?.avg_predicted_runs ?? '—'}
+                      </div>
+                      <div className="kb-stat-lbl">Avg runs</div>
+                    </div>
+                    <div className="kb-stat-box">
+                      <div className="kb-stat-val">{predSummary?.wicket_pct ?? 0}%</div>
+                      <div className="kb-stat-lbl">Wicket</div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="kb-card">
+                  <h4 className="kb-card-title">Lock Your Prediction</h4>
+                  {isDemo ? (
+                    <div className="kb-notice">
+                      Predictions run on database-backed matches. Switch matches via{' '}
+                      <strong>All matches</strong> to play.
+                    </div>
+                  ) : (
+                    <form className="kb-form" onSubmit={handlePredictSubmit}>
+                      <div className="kb-form-grid">
+                        <label className="kb-field">
+                          Over #
+                          <input
+                            className="kb-input"
+                            type="number"
+                            min={1}
+                            max={50}
+                            value={predOver}
+                            onChange={(e) => setPredOver(e.target.value)}
+                          />
+                        </label>
+                        <label className="kb-field">
+                          Runs (0–60)
+                          <input
+                            className="kb-input"
+                            type="number"
+                            min={0}
+                            max={60}
+                            value={predRuns}
+                            onChange={(e) => setPredRuns(e.target.value)}
+                          />
+                        </label>
+                      </div>
+                      <label className="kb-checkbox-row">
+                        <input
+                          type="checkbox"
+                          checked={predWicket}
+                          onChange={(e) => setPredWicket(e.target.checked)}
+                        />
+                        Wicket falls in this over
+                      </label>
+                      <button type="submit" className="kb-btn-primary" disabled={submitting}>
+                        {user ? 'Save prediction' : 'Sign in to predict'}
+                      </button>
+                    </form>
                   )}
-                </>
-              )}
+                </div>
 
-              {mainTab === 'scorecard' && (
-                <ScorecardPanel
-                  scorecard={scorecard}
-                  onSelectPlayer={openPlayerDrawer}
-                  onSelectTeam={openTeamDrawer}
-                />
-              )}
-
-              {mainTab === 'heatmap' && (
-                <HeatMapPanel deliveries={deliveries} innings={innings} />
-              )}
-
-              {mainTab === 'lineup' && (
-                <div className="panel-stack">
-                  <div className="xi-tab-grid">
-                    {[lineups?.team_a, lineups?.team_b].filter(Boolean).map((team) => (
-                      <div key={team.id} className="sub-card">
-                        <div className="sub-head">
-                          <h4>
-                            <button
-                              type="button"
-                              className="team-link"
-                              onClick={() => openTeamDrawer(team.id)}
-                            >
-                              {team.name} ({team.short_name})
-                            </button>
-                          </h4>
-                          <span className="format-tag">
-                            {t('playersCount', { count: team.players?.length || 0 })}
+                {user && !isDemo && (
+                  <div className="kb-card">
+                    <h4 className="kb-card-title">
+                      <span>Your Picks</span>
+                      <span style={{ color: 'var(--kb-accent)' }}>
+                        {myPreds.total_points ?? 0} pts
+                      </span>
+                    </h4>
+                    {(myPreds.predictions || []).length === 0 ? (
+                      <p className="kb-muted">No predictions submitted yet.</p>
+                    ) : (
+                      myPreds.predictions.map((p) => (
+                        <div
+                          key={p.id || `${p.innings_number}-${p.over_number}`}
+                          className="kb-list-row"
+                        >
+                          <span>
+                            Over {p.over_number}: {p.predicted_runs}r
+                            {p.predicted_wicket ? ' · W' : ''}
+                          </span>
+                          <span className="kb-muted">
+                            {p.is_settled ? `${p.points_awarded} pts` : 'Pending'}
                           </span>
                         </div>
+                      ))
+                    )}
+                  </div>
+                )}
 
-                        {!team.players || team.players.length === 0 ? (
-                          <p className="muted-sm">{t('noLineup')}</p>
+                <div className="kb-card">
+                  <h4 className="kb-card-title">Leaderboard</h4>
+                  {leaderboard.length === 0 ? (
+                    <p className="kb-muted">No settled predictions yet.</p>
+                  ) : (
+                    leaderboard.map((row, idx) => (
+                      <div key={row.user_id || idx} className="kb-list-row">
+                        <span>
+                          <strong>#{idx + 1}</strong> {row.name}
+                        </span>
+                        <span style={{ fontWeight: 800 }}>{row.total_points} pts</span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            ) : bottomTab === 'chat' ? (
+              <div className="kb-pane">
+                <div className="kb-card">
+                  <h4 className="kb-card-title">Fan Chat</h4>
+                  {isDemo ? (
+                    <div className="kb-notice">
+                      Chat is disabled on the looping demo match. Open a DB-backed match to chat.
+                    </div>
+                  ) : (
+                    <>
+                      <div className="kb-chat-list">
+                        {chatMessages.length === 0 ? (
+                          <p className="kb-muted">Be the first to say something!</p>
                         ) : (
-                          <div className="xi-list">
-                            {team.players.map((p) => (
-                              <button
-                                key={p.player_id}
-                                type="button"
-                                className="xi-row"
-                                onClick={() => openPlayerDrawer(p.player_id)}
-                              >
-                                <span className="xi-order">{p.batting_order}</span>
-                                <span className="xi-main">
-                                  <span className="xi-name-line">
-                                    {p.name}
-                                    {p.is_captain && <span className="mini-tag c">C</span>}
-                                    {p.is_wicket_keeper && <span className="mini-tag wk">WK</span>}
-                                  </span>
-                                  <span className="xi-role">
-                                    {String(p.role || '').replace(/_/g, ' ')}
-                                  </span>
-                                </span>
-                                <span className="xi-jersey">
-                                  {p.jersey_number ? `#${p.jersey_number}` : ''}
-                                </span>
-                              </button>
-                            ))}
-                          </div>
+                          chatMessages.map((msg) => (
+                            <div key={msg.id} className="kb-chat-msg">
+                              <div className="kb-chat-head">
+                                <span>{msg.user_name || msg.name || 'Fan'}</span>
+                                {msg.user_role === 'admin' && (
+                                  <span className="kb-role-badge">Admin</span>
+                                )}
+                              </div>
+                              <div>{msg.body}</div>
+                            </div>
+                          ))
                         )}
+                      </div>
+                      <form className="kb-form" onSubmit={handleChatSubmit}>
+                        <input
+                          className="kb-input"
+                          maxLength={300}
+                          placeholder={user ? 'Write a message…' : 'Sign in to join chat'}
+                          value={chatInput}
+                          onChange={(e) => setChatInput(e.target.value)}
+                        />
+                        <button type="submit" className="kb-btn-primary" disabled={submitting}>
+                          {user ? 'Send' : 'Sign in to chat'}
+                        </button>
+                      </form>
+                    </>
+                  )}
+                </div>
+              </div>
+            ) : bottomTab === 'ask' ? (
+              <div className="kb-pane">
+                <div className="kb-card">
+                  <h4 className="kb-card-title">Ask the Match (AI)</h4>
+                  {isDemo ? (
+                    <div className="kb-notice">
+                      Grounded Gemini Q&amp;A is disabled on the looping demo match. Switch to a
+                      database-backed match to ask questions.
+                    </div>
+                  ) : (
+                    <form className="kb-form" onSubmit={handleAskSubmit}>
+                      <div className="kb-seg">
+                        <button
+                          type="button"
+                          className={qaMode === 'ask_match' ? 'active' : ''}
+                          onClick={() => setQaMode('ask_match')}
+                        >
+                          Ask Match
+                        </button>
+                        <button
+                          type="button"
+                          className={qaMode === 'over_break' ? 'active' : ''}
+                          onClick={() => setQaMode('over_break')}
+                        >
+                          Over Break
+                        </button>
+                      </div>
+                      <textarea
+                        className="kb-textarea"
+                        rows={2}
+                        maxLength={300}
+                        placeholder="Who has the best strike rate so far?"
+                        value={qaInput}
+                        onChange={(e) => setQaInput(e.target.value)}
+                      />
+                      <button type="submit" className="kb-btn-primary" disabled={submitting}>
+                        {user ? 'Ask Gemini' : 'Sign in to ask'}
+                      </button>
+                    </form>
+                  )}
+                </div>
+
+                {qaList.length > 0 && (
+                  <div className="kb-card">
+                    <h4 className="kb-card-title">Recent Answers</h4>
+                    {qaList.map((item) => (
+                      <div key={item.id} className="kb-qa-item">
+                        <div className="kb-qa-q">{item.question}</div>
+                        <div className="kb-qa-a">{item.answer}</div>
+                        <div className="kb-qa-meta">
+                          <span>{item.qa_type}</span>
+                          {item.grounded_seq != null && (
+                            <span>Grounded seq #{item.grounded_seq}</span>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>
-                </div>
-              )}
-            </section>
+                )}
+              </div>
+            ) : bottomTab === 'teams' ? (
+              <div className="kb-pane">
+                {[lineups?.team_a, lineups?.team_b].filter(Boolean).map((team) => (
+                  <div key={team.id} className="kb-card">
+                    <h4 className="kb-card-title">
+                      <button
+                        type="button"
+                        className="kb-player-link"
+                        style={{ fontSize: 15 }}
+                        onClick={() => openTeam(team.id)}
+                      >
+                        {team.name}
+                      </button>
+                      <span className="kb-muted">{team.short_name}</span>
+                    </h4>
+                    {(team.players || []).length === 0 ? (
+                      <p className="kb-muted">Lineup not published yet.</p>
+                    ) : (
+                      team.players.map((p) => (
+                        <button
+                          key={p.player_id}
+                          type="button"
+                          className="kb-team-xi-row"
+                          onClick={() => openPlayer(p.player_id)}
+                        >
+                          <div className="kb-xi-left">
+                            <span className="kb-xi-ord">{p.batting_order}</span>
+                            <div>
+                              <strong>{p.name}</strong>
+                              {p.is_captain && <span className="kb-xi-tag">C</span>}
+                              {p.is_wicket_keeper && <span className="kb-xi-tag">WK</span>}
+                              <div className="kb-muted" style={{ textTransform: 'capitalize' }}>
+                                {String(p.role || '').replace(/_/g, ' ')}
+                              </div>
+                            </div>
+                          </div>
+                          {p.jersey_number != null && (
+                            <span className="kb-muted">#{p.jersey_number}</span>
+                          )}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                ))}
 
-            <aside className="panel">
-              <div className="tabs">
+                {teams.length > 0 && (
+                  <div className="kb-card">
+                    <h4 className="kb-card-title">All Teams</h4>
+                    {teams.map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        className="kb-team-xi-row"
+                        onClick={() => openTeam(t.id)}
+                      >
+                        <strong>{t.name}</strong>
+                        <span className="kb-muted">{t.short_name}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : bottomTab === 'admin' && user?.role === 'admin' ? (
+              <div className="kb-pane">
                 <button
                   type="button"
-                  className={`tab-btn ${activeTab === 'predictions' ? 'active' : ''}`}
-                  onClick={() => setActiveTab('predictions')}
+                  className="kb-btn-secondary"
+                  onClick={() => setBottomTab('match')}
                 >
-                  {t('predictions.tab')}
+                  ← Back to Match
                 </button>
+                {isDemo ? (
+                  <div className="kb-notice">
+                    Admin Match Control works on database-backed matches. Switch matches via{' '}
+                    <strong>All matches</strong> to score or edit lineups.
+                  </div>
+                ) : !activeMatch ? (
+                  <p className="kb-muted">Loading match control…</p>
+                ) : (
+                  <AdminPanel
+                    match={activeMatch}
+                    innings={inningsList}
+                    players={players}
+                    teams={teams}
+                    lineups={lineups}
+                    scorecard={scorecard}
+                    deliveries={deliveries}
+                    fieldMaps={fieldMaps}
+                    onFieldMapSaved={handleFieldMapSaved}
+                    onRefreshMatch={refreshMatchState}
+                    onMatchCreated={handleMatchCreated}
+                    onToast={showToast}
+                  />
+                )}
+              </div>
+            ) : null}
+          </main>
+        </div>
+
+        {/* ========= STICKY 5-TAB BOTTOM BAR ========= */}
+        <nav className="kb-bottom-nav" aria-label="Main navigation">
+          <button
+            type="button"
+            className={`kb-nav-btn ${screen === 'match' && bottomTab === 'match' ? 'active' : ''}`}
+            onClick={() => {
+              setScreen('match');
+              setBottomTab('match');
+            }}
+          >
+            <IconMatch />
+            <span>Match</span>
+          </button>
+          <button
+            type="button"
+            className={`kb-nav-btn ${screen === 'match' && bottomTab === 'predict' ? 'active' : ''}`}
+            onClick={() => {
+              setScreen('match');
+              setBottomTab('predict');
+            }}
+          >
+            <IconPredict />
+            <span>Predict</span>
+          </button>
+          <button
+            type="button"
+            className={`kb-nav-btn ${screen === 'match' && bottomTab === 'chat' ? 'active' : ''}`}
+            onClick={() => {
+              setScreen('match');
+              setBottomTab('chat');
+            }}
+          >
+            <IconChat />
+            <span>Chat</span>
+          </button>
+          <button
+            type="button"
+            className={`kb-nav-btn ${screen === 'match' && bottomTab === 'ask' ? 'active' : ''}`}
+            onClick={() => {
+              setScreen('match');
+              setBottomTab('ask');
+            }}
+          >
+            <IconAsk />
+            <span>Ask</span>
+          </button>
+          <button
+            type="button"
+            className={`kb-nav-btn ${screen === 'match' && bottomTab === 'teams' ? 'active' : ''}`}
+            onClick={() => {
+              setScreen('match');
+              setBottomTab('teams');
+            }}
+          >
+            <IconTeams />
+            <span>Teams</span>
+          </button>
+        </nav>
+
+        {/* ========= SETTINGS BOTTOM SHEET ========= */}
+        {settingsOpen && (
+          <div className="kb-sheet-backdrop" onClick={() => setSettingsOpen(false)}>
+            <div className="kb-sheet" onClick={(e) => e.stopPropagation()}>
+              <div className="kb-sheet-handle" />
+              <div className="kb-sheet-head">
+                <h3>Settings &amp; Account</h3>
                 <button
                   type="button"
-                  className={`tab-btn ${activeTab === 'chat' ? 'active' : ''}`}
-                  onClick={() => setActiveTab('chat')}
+                  className="kb-btn-secondary"
+                  style={{ padding: '5px 10px' }}
+                  onClick={() => setSettingsOpen(false)}
                 >
-                  {t('chat.tab', { count: chatMessages.length })}
+                  Done
                 </button>
-                <button
-                  type="button"
-                  className={`tab-btn ${activeTab === 'qa' ? 'active' : ''}`}
-                  onClick={() => setActiveTab('qa')}
-                >
-                  {t('qa.tab')}
-                </button>
-                {user?.role === 'admin' && (
+              </div>
+
+              <div>
+                <div className="kb-field" style={{ marginBottom: 6 }}>
+                  Theme
+                </div>
+                <div className="kb-seg">
                   <button
                     type="button"
-                    className={`tab-btn ${activeTab === 'admin' ? 'active' : ''}`}
-                    onClick={() => setActiveTab('admin')}
+                    className={theme === 'dark' ? 'active' : ''}
+                    onClick={() => setTheme('dark')}
                   >
-                    {t('adminTab')}
+                    Dark
+                  </button>
+                  <button
+                    type="button"
+                    className={theme === 'light' ? 'active' : ''}
+                    onClick={() => setTheme('light')}
+                  >
+                    Light
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <div className="kb-field" style={{ marginBottom: 6 }}>
+                  Language
+                </div>
+                <div className="kb-lang-row">
+                  {[
+                    { code: 'en', label: 'English' },
+                    { code: 'hi', label: 'हिन्दी' },
+                    { code: 'te', label: 'తెలుగు' },
+                  ].map((lang) => (
+                    <button
+                      key={lang.code}
+                      type="button"
+                      className={i18n.language === lang.code ? 'active' : ''}
+                      onClick={() => i18n.changeLanguage(lang.code)}
+                    >
+                      {lang.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="kb-card">
+                <div className="kb-card-title">
+                  <span>Alerts</span>
+                  <NotificationBell
+                    prefs={notifPrefs}
+                    onChange={setNotifPrefs}
+                    history={notifHistory}
+                    unread={notifUnread}
+                    onOpen={() => setNotifUnread(0)}
+                    onClearHistory={() => {
+                      setNotifHistory([]);
+                      setNotifUnread(0);
+                    }}
+                    onTest={handleTestAlert}
+                  />
+                </div>
+                {SHEET_ALERT_TOGGLES.map((item) => (
+                  <label key={item.key} className="kb-checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(notifPrefs[item.key])}
+                      onChange={(e) =>
+                        setNotifPrefs((p) => ({ ...p, [item.key]: e.target.checked }))
+                      }
+                    />
+                    {item.label}
+                  </label>
+                ))}
+              </div>
+
+              <div className="kb-card">
+                <div className="kb-card-title">
+                  <span>Account</span>
+                  {user && <span className="kb-role-badge">{user.role}</span>}
+                </div>
+                {user ? (
+                  <>
+                    <p className="kb-muted">
+                      Signed in as <strong>{user.name}</strong> ({user.email})
+                    </p>
+                    {user.role === 'admin' && (
+                      <button
+                        type="button"
+                        className="kb-btn-primary"
+                        onClick={() => {
+                          setSettingsOpen(false);
+                          setScreen('match');
+                          setBottomTab('admin');
+                        }}
+                      >
+                        Open Match Control (Admin)
+                      </button>
+                    )}
+                    <button type="button" className="kb-btn-secondary" onClick={handleLogout}>
+                      Sign out
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="kb-btn-primary"
+                    onClick={() => {
+                      setSettingsOpen(false);
+                      setAuthOpen(true);
+                    }}
+                  >
+                    Sign in / Sign up
                   </button>
                 )}
               </div>
-
-              {activeTab === 'predictions' && (
-                <div className="panel-stack">
-                  <div className="sub-card">
-                    <h4>
-                      {t('predictions.crowdPulse', { over: predSummary?.over_number || '—' })}
-                    </h4>
-                    <div className="stat-grid">
-                      <div className="stat-box">
-                        <div className="stat-val">{predSummary?.total_predictions ?? 0}</div>
-                        <div className="stat-lbl">{t('predictions.votes')}</div>
-                      </div>
-                      <div className="stat-box">
-                        <div className="stat-val">{predSummary?.avg_predicted_runs ?? '—'}</div>
-                        <div className="stat-lbl">{t('predictions.avgRuns')}</div>
-                      </div>
-                      <div className="stat-box">
-                        <div className="stat-val">{predSummary?.wicket_pct ?? 0}%</div>
-                        <div className="stat-lbl">{t('predictions.wicketCall')}</div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <form onSubmit={handlePredictionSubmit} className="sub-card stack-form">
-                    <h4>{t('predictions.lockCall')}</h4>
-                    <div className="grid-2">
-                      <label className="field">
-                        <span>{t('predictions.overNum')}</span>
-                        <input
-                          type="number"
-                          min={1}
-                          max={activeMatch.total_overs}
-                          value={predOver}
-                          onChange={(e) => setPredOver(e.target.value)}
-                          required
-                        />
-                      </label>
-                      <label className="field">
-                        <span>{t('predictions.predictedRuns')}</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={60}
-                          value={predRuns}
-                          onChange={(e) => setPredRuns(e.target.value)}
-                          required
-                        />
-                      </label>
-                    </div>
-                    <label className="check-row">
-                      <input
-                        type="checkbox"
-                        checked={predWicket}
-                        onChange={(e) => setPredWicket(e.target.checked)}
-                      />
-                      <span>{t('predictions.wicketWillFall')}</span>
-                    </label>
-                    <button type="submit" className="btn-primary" disabled={predBusy}>
-                      {user
-                        ? predBusy
-                          ? t('predictions.saving')
-                          : t('predictions.submit')
-                        : t('predictions.signInToPredict')}
-                    </button>
-                  </form>
-
-                  {user && myPreds.predictions?.length > 0 && (
-                    <div className="sub-card">
-                      <div className="sub-head">
-                        <h4>{t('predictions.myPredictions')}</h4>
-                        <span className="pill ok">
-                          {t('predictions.ptsCount', { count: myPreds.total_points })}
-                        </span>
-                      </div>
-                      <table className="mini-table">
-                        <thead>
-                          <tr>
-                            <th>{t('predictions.colOver')}</th>
-                            <th>{t('predictions.colPick')}</th>
-                            <th>{t('predictions.colActual')}</th>
-                            <th>{t('predictions.colPts')}</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {myPreds.predictions.map((p) => (
-                            <tr key={p.id}>
-                              <td>
-                                I{p.innings_number}.{p.over_number}
-                              </td>
-                              <td>
-                                {p.predicted_runs}r {p.predicted_wicket ? '+W' : ''}
-                              </td>
-                              <td>
-                                {p.is_settled
-                                  ? `${p.actual_runs}r ${p.actual_wicket ? '+W' : ''}`
-                                  : t('predictions.pending')}
-                              </td>
-                              <td>{p.is_settled ? p.points_awarded : '—'}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-
-                  <div className="sub-card">
-                    <h4>{t('predictions.leaderboard')}</h4>
-                    {leaderboard.length === 0 ? (
-                      <p className="muted-sm">{t('predictions.leaderboardEmpty')}</p>
-                    ) : (
-                      <table className="mini-table">
-                        <thead>
-                          <tr>
-                            <th>{t('predictions.colFan')}</th>
-                            <th>{t('predictions.colOvers')}</th>
-                            <th>{t('predictions.colExact')}</th>
-                            <th>{t('predictions.colPts')}</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {leaderboard.map((row) => (
-                            <tr key={row.user_id}>
-                              <td>{row.name}</td>
-                              <td>{row.overs_settled}</td>
-                              <td>{row.exact_runs_hits}</td>
-                              <td>
-                                <strong>{row.total_points}</strong>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {activeTab === 'chat' && (
-                <div className="panel-stack">
-                  <div className="chat-list">
-                    {chatMessages.length === 0 ? (
-                      <p className="muted-sm">{t('chat.empty')}</p>
-                    ) : (
-                      chatMessages.map((m) => (
-                        <div key={m.id} className="chat-item">
-                          <div className="chat-head">
-                            <strong>{m.user_name}</strong>
-                            {m.user_role === 'admin' && (
-                              <span className="role-tag">{t('roles.admin')}</span>
-                            )}
-                          </div>
-                          <p className="chat-body">{m.body}</p>
-                        </div>
-                      ))
-                    )}
-                  </div>
-
-                  <form onSubmit={handleChatSubmit} className="stack-form">
-                    <label className="field">
-                      <span>{t('chat.label', { count: chatInput.length })}</span>
-                      <textarea
-                        value={chatInput}
-                        onChange={(e) => setChatInput(e.target.value)}
-                        maxLength={300}
-                        placeholder={user ? t('chat.placeholder') : t('chat.signInPlaceholder')}
-                      />
-                    </label>
-                    <button type="submit" className="btn-primary" disabled={chatBusy}>
-                      {user
-                        ? chatBusy
-                          ? t('chat.sending')
-                          : t('chat.send')
-                        : t('chat.signInToChat')}
-                    </button>
-                  </form>
-                </div>
-              )}
-
-              {activeTab === 'qa' && (
-                <div className="panel-stack">
-                  <form onSubmit={handleQaSubmit} className="sub-card stack-form">
-                    <div className="segment-row">
-                      <button
-                        type="button"
-                        className={`segment-btn ${qaType === 'ask_match' ? 'active' : ''}`}
-                        onClick={() => setQaType('ask_match')}
-                      >
-                        {t('qa.askMatch')}
-                      </button>
-                      <button
-                        type="button"
-                        className={`segment-btn ${qaType === 'over_break' ? 'active' : ''}`}
-                        onClick={() => setQaType('over_break')}
-                      >
-                        {t('qa.overBreak')}
-                      </button>
-                    </div>
-
-                    <label className="field">
-                      <span>{t('qa.label')}</span>
-                      <textarea
-                        value={qaQuestion}
-                        onChange={(e) => setQaQuestion(e.target.value)}
-                        maxLength={300}
-                        placeholder={t('qa.placeholder')}
-                      />
-                    </label>
-                    <button type="submit" className="btn-primary" disabled={qaBusy}>
-                      {user
-                        ? qaBusy
-                          ? t('qa.asking')
-                          : t('qa.submit')
-                        : t('qa.signInToAsk')}
-                    </button>
-                  </form>
-
-                  <div className="qa-list">
-                    {qaList.length === 0 ? (
-                      <p className="muted-sm">{t('qa.empty')}</p>
-                    ) : (
-                      qaList.map((q) => (
-                        <div key={q.id} className="qa-item">
-                          <p className="qa-q">{q.question}</p>
-                          <p className="qa-a">{q.answer}</p>
-                          <div className="qa-meta">
-                            <span>
-                              {q.qa_type === 'over_break'
-                                ? t('qa.tagOverBreak')
-                                : t('qa.tagAskMatch')}
-                            </span>
-                            <span>seq #{q.grounded_seq}</span>
-                          </div>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {activeTab === 'admin' && user?.role === 'admin' && (
-                <AdminPanel
-                  match={activeMatch}
-                  innings={innings}
-                  players={players}
-                  teams={teams}
-                  lineups={lineups}
-                  scorecard={scorecard}
-                  deliveries={deliveries}
-                  onRefreshMatch={() => loadMatchBundle(selectedId)}
-                  onMatchCreated={handleMatchCreated}
-                  onToast={showToast}
-                />
-              )}
-            </aside>
+            </div>
           </div>
-        </>
-      )}
+        )}
 
-      <AnimatePresence>
-        {showIntro && lineups && (
-          <PlayingXIIntro
-            key={lineups.match?.id || selectedId}
-            lineups={lineups}
-            onComplete={handleIntroComplete}
+        {/* ========= MODALS, DRAWERS & FLASH ========= */}
+        <MatchCanvasFlash flash={flash} onDismiss={clearFlash} />
+
+        <PlayerDrawer
+          drawer={drawer}
+          onClose={() => setDrawer(null)}
+          onSelectPlayer={openPlayer}
+          onSelectTeam={openTeam}
+        />
+
+        {authOpen && (
+          <AuthModal
+            onClose={() => setAuthOpen(false)}
+            onAuthenticated={(authedUser) => {
+              setUser(authedUser);
+              setAuthOpen(false);
+              showToast(`Welcome, ${authedUser?.name || 'fan'}!`, 'ok');
+            }}
           />
         )}
-      </AnimatePresence>
 
-      <MatchCanvasFlash flash={flash} onDismiss={() => setFlash(null)} />
-
-      <PlayerDrawer
-        drawer={drawer}
-        onClose={() => setDrawer(null)}
-        onSelectPlayer={openPlayerDrawer}
-        onSelectTeam={openTeamDrawer}
-      />
-
-      {showAuth && (
-        <AuthModal
-          onClose={() => setShowAuth(false)}
-          onAuthenticated={(u) => {
-            setUser(u);
-            showToast(t('toasts.welcome', { name: u.name }), 'ok');
-          }}
-        />
-      )}
+        {toast && <div className={`kb-toast ${toast.kind}`}>{toast.text}</div>}
+      </div>
     </div>
   );
 }

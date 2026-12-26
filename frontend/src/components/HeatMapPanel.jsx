@@ -486,9 +486,9 @@ export default function HeatMapPanel({ deliveries = [], innings = [] }) {
             <p className="muted-sm">No balls recorded in this zone for the current filters.</p>
           ) : (
             <div className="hm-detail-list">
-              {selectedBucket.deliveries
-                .slice(-8)
-                .reverse()
+              {[...selectedBucket.deliveries]
+                .sort((a, b) => Number(b.seq ?? 0) - Number(a.seq ?? 0))
+                .slice(0, 8)
                 .map((d) => (
                   <div key={d.id || d.seq} className="hm-detail-item">
                     <span className="hm-detail-ov">

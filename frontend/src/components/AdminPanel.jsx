@@ -1521,6 +1521,7 @@ export default function AdminPanel({
                   ))}
                 </select>
               </label>
+              {formError && <p className="inline-err">{formError}</p>}
               <button type="submit" className="btn-primary" disabled={busy || inn2SameOpeners}>
                 Start Chase
               </button>
@@ -1549,6 +1550,7 @@ export default function AdminPanel({
                 />
               </label>
             </div>
+            {formError && <p className="inline-err">{formError}</p>}
             <button type="submit" className="btn-secondary" disabled={busy}>
               Update Status
             </button>
@@ -1587,7 +1589,7 @@ export default function AdminPanel({
           </div>
 
           <p className="muted-sm">
-            {draftLineup.length}/11 selected — order sets the 3D intro &amp; batting list.
+            {draftLineup.length}/11 selected — order sets the batting list.
           </p>
 
           <div className="lineup-edit-list">
@@ -1682,7 +1684,7 @@ export default function AdminPanel({
         <form onSubmit={handleCreateMatch} className="sub-card stack-form">
           <h4>Create New Match</h4>
           <p className="muted-sm">
-            Auto-populates both Playing XIs (up to 11 players each) and opens the 3D intro.
+            Auto-populates both Playing XIs (up to 11 players each) and opens the match.
           </p>
 
           <label className="field">
