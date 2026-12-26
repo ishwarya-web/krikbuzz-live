@@ -2,35 +2,44 @@
 
 This document covers how **Krikbuzz Live** moves data from scorer/simulator to fans, how its PostgreSQL, in-memory demo, and mobile-first frontend layers are structured, and the main engineering trade-offs behind the current design.
 
+> **Review note:** Descriptions of `db/migrate_xi.js`, `db/seed.js`, `demo/live.js`, `middleware/auth.js`, `routes/scorecard.js`, `services/ai.js`, `utils/deliveryGuard.js`, `utils/scoring.js`, `backend/test/*`, `FieldMapCorner.jsx`, `FieldMapEditor.jsx`, `PlayingXIIntro.jsx`, `locales/*.json`, `vite.config.js`, and root `package.json` reflect their module roles from the repository tree and references in reviewed files—verify exact internal details against those files as the repo evolves.
+
 ---
 
 ## 1. System Architecture Diagram
 
 ```text
   [ Admin / Scorer UI ]                 [ Fans (Mobile-First SPA) ]
-    (role === 'admin')              React • SVG • i18next • Motion
+    (role === 'admin')             React (Vite) • SVG • i18next • Motion
             │                               ▲            │
             │ POST score / lineup           │            │ REST (fetch)
-            │ / moderation actions          │            │ + WS (/ws)
+            │ / field map / moderation      │            │ + WS (/ws)
             ▼                               │            ▼
   ┌──────────────────────────────────────────────────────────────────┐
   │                 Node.js + Express 5 Server (:4000)               │
   │                                                                  │
-  │  Static SPA (frontend/dist)   REST Routers                       │
+  │  Static SPA (frontend/dist)   Middleware & Services              │
+  │                               • middleware/auth.js (JWT / roles) │
+  │                               • services/ai.js (Gemini client)   │
+  │                               • utils/deliveryGuard.js           │
+  │                               • utils/scoring.js                 │
+  │                                                                  │
+  │                               REST Routers                       │
   │                               • /api/health                      │
   │                               • /api/auth, /teams, /players      │
   │                               • /api/matches/demo  (in-memory)   │
   │                               • /api/matches       (DB-backed)   │
-  │                                 └─ matches, predictions,         │
-  │                                    chat, ai (Q&A)                │
+  │                                 └─ matches, scorecard,           │
+  │                                    predictions, chat, ai (Q&A)   │
   │                               • /api/admin                       │
   │                                                                  │
   │  ┌─────────────────────────┐   ┌──────────────────────────────┐  │
   │  │ DemoBallSimulator       │   │ WebSocket Server (/ws)       │  │
   │  │ • id: 'demo', 2.5s tick │──▶│ • rooms Map<matchId, Set>    │  │
   │  │ • 5-over looping match  │   │ • 30s ping/pong heartbeat    │  │
-  │  │ • monotonic seq         │   │ • subscribe / catchup (seq)  │  │
-  │  └─────────────────────────┘   └───────────────▲──────────────┘  │
+  │  │ • demo/live.js helper   │   │ • subscribe / catchup (seq)  │  │
+  │  │ • monotonic seq         │   └───────────────▲──────────────┘  │
+  │  └─────────────────────────┘                   │                 │
   └───────────┬──────────────────────────┬─────────┴────────┬────────┘
               │                          │                  │
               ▼                          ▼                  ▼
@@ -41,15 +50,18 @@ This document covers how **Krikbuzz Live** moves data from scorer/simulator to f
   │  • Innings, Balls   │   │  • Snapshot cache:  │   │  genai)      │
   │  • Predictions,     │   │    match:<id>:      │   │ • Q&A        │
   │    Chat, Q&A        │   │    snapshot (24h)   │   │ • Summaries  │
-  └─────────────────────┘   └─────────────────────┘   └──────────────┘
+  │  • migrate_xi.js /  │   └─────────────────────┘   └──────────────┘
+  │    seed.js          │
+  └─────────────────────┘
 ```
 
 ### Communication Lanes
 
 1. **REST API (`/api/*`)** handles initial loads and mutations:
-   - App boot runs 4 parallel requests via `Promise.allSettled` (`/api/health`, `/api/matches`, `/api/teams`, `/api/players`) and optionally `/api/auth/me` if a token is stored, so a failure on one endpoint does not block startup.
-   - Selecting a match clears prior match state and runs `loadBundle` via `Promise.allSettled` (8 parallel calls: match detail, deliveries, chat, Q&A, prediction summary, leaderboard, lineups, scorecard).
-   - User actions submit via `POST` (predictions, chat messages, Q&A questions, admin scoring).
+   - App boot runs parallel requests via `Promise.allSettled` (`/api/health`, `/api/matches`, `/api/teams`, `/api/players`) and optionally `/api/auth/me` if a token is stored, so a failure on one endpoint does not block startup. *(With the `loadingMatches` + `bootError` patch in `App.jsx`, `/api/matches` resolves independently and gates empty-state text so `"No match selected yet..."` does not flash on first paint.)*
+   - Selecting a match clears prior match state and runs `loadBundle` via `Promise.allSettled` (parallel calls for match detail, deliveries, chat, Q&A, prediction summary, leaderboard, lineups, and scorecard).
+   - Dedicated server modules separate concerns: `middleware/auth.js`, `routes/scorecard.js`, `services/ai.js`, `utils/deliveryGuard.js`, and `utils/scoring.js`.
+   - User actions submit via `POST` / `PATCH` / `PUT` (predictions, chat messages, Q&A questions, admin scoring, lineups, field maps).
 2. **WebSocket (`/ws`)** handles low-latency server-to-client fanout:
    - Clients subscribe with `{ type: "subscribe", matchId, sinceSeq }`.
    - On close, the client reconnects using **exponential backoff with random jitter**: `min(15000, 1500 * 1.6^attempt)` multiplied by `0.8–1.2`.
@@ -65,11 +77,18 @@ Every delivery carries a monotonically increasing sequence number (`seq`):
 - On reconnect, the client sends `sinceSeq: lastSeqRef.current`.
 - Incoming balls from initial REST fetch, `catchup`, and live `delivery` events all pass through `mergeDeliveries`, which uses a `Map` keyed by `String(d.seq)` for idempotent deduplication and sorts newest-first for the feed.
 - Alerts and optional `MatchCanvasFlash` pop-ups fire only when `isNewDelivery` (`seqNum > lastSeqRef.current`) is true, preventing duplicates on reconnect races.
-- On `match_reset`, the client resets `lastSeqRef.current` to `'0'`, clears deliveries, over summary, and any active flash, and refreshes the scorecard. *(Coordinate with `ballSimulator.js` so `seq` and catch-up replay match the reset behavior if the demo loop resets sequence numbers or keeps them monotonic.)*
+- On `match_reset`, the client resets `lastSeqRef.current` to `'0'`, clears deliveries, over summary, and any active flash, and refreshes the scorecard. *(Note: `DemoBallSimulator._initMatch()` keeps `this.seq` monotonically increasing across match loops while clearing `this.deliveries`; keep `ws.js` catch-up aligned with that behavior so reconnecting clients don't miss balls after a reset.)*
 
-### Frontend UI, Theme & Alert Defaults
+### Frontend UI, Theme, Localization & Alert Defaults
 
+- **Build & entry (`frontend/`):** Configured with Vite (`vite.config.js`), booted via `src/main.jsx`, with Google Fonts (incl. Devanagari and Telugu) and a pre-paint theme script in `index.html`.
 - **Mobile-first navigation (`App.jsx`):** Uses `screen` (`'match' | 'matches'`), `bottomTab` (`'match' | 'predict' | 'chat' | 'ask' | 'teams' | 'admin'`), `matchSubTab` (`'feed' | 'scorecard' | 'heatmap'`), and a **Settings & Account** bottom sheet. Creating a match in `AdminPanel` refreshes the list and switches straight to it via `onMatchCreated`.
+- **Supporting components:**
+  - `ScorecardPanel.jsx`, `HeatMapPanel.jsx`, `PlayerDrawer.jsx`, `PlayingXIIntro.jsx`
+  - `FieldMapCorner.jsx` (floating corner widget) and `FieldMapEditor.jsx` (admin drag-and-drop editor imported by `AdminPanel.jsx`)
+  - `AdminPanel.jsx` (scoring validation, wicket confirmation dialog, lineup/create/moderation tabs; updated version scopes `formErrors` per form, resets/auto-populates 2nd-innings openers on match change, and adds `react-i18next` hooks with English `defaultValue` fallbacks)
+  - `AuthModal.jsx`, `MatchCanvasFlash.jsx`, `NotificationBell.jsx`
+- **Localization (`src/i18n.js` & `src/locales/`):** Configures `en`, `hi`, and `te` resources (`en.json`, `hi.json`, `te.json`), `localStorage` + `navigator` detection, `fallbackLng: 'en'`, and syncs `document.documentElement.lang`.
 - **Socket stability refs:** `playerNameByIdRef`, `notifPrefsRef`, `showFlashRef`, and `pushAlertRef` keep WebSocket message handling fresh without forcing reconnects when state or preferences change.
 - **Theme (`krikbuzz_theme`):** Defaults to `'dark'` in `readStoredTheme()` and persists via `localStorage`.
 - **Alert & pop-up preferences (`krikbuzz_notif_prefs`):**
@@ -120,7 +139,7 @@ erDiagram
 
     innings ||--o{ deliveries : records
 
-    players ||--o{ deliveries : bats_bowls_or_dismissed
+    players ||--o{ deliveries : bats_bowls_dismissed_or_fields
     players ||--o{ innings : at_crease_or_bowling
 
     users {
@@ -160,13 +179,13 @@ erDiagram
     matches {
         BIGSERIAL id PK
         VARCHAR title
-        VARCHAR format "T20 | ODI | TEST"
+        VARCHAR format "T20 | T10* | ODI | TEST"
         VARCHAR venue
         BIGINT team_a_id FK
         BIGINT team_b_id FK
         BIGINT toss_winner_id FK
         VARCHAR toss_decision "bat | bowl"
-        BIGINT winner_team_id FK
+        VARCHAR winner_team_id FK
         VARCHAR status "upcoming | live | break | completed"
         INT total_overs
         INT current_innings
@@ -193,7 +212,7 @@ erDiagram
     }
 
     deliveries {
-        BIGSERIAL id PK
+        BIGINT id PK
         BIGINT match_id FK
         BIGINT innings_id FK
         BIGINT seq "UK w/ match_id"
@@ -208,6 +227,7 @@ erDiagram
         BOOLEAN is_wicket
         VARCHAR wicket_type
         BIGINT dismissed_player_id FK
+        BIGINT fielder_id FK "added in updated schema*"
         TEXT pitch_zone
         TEXT shot_zone
         TEXT commentary
@@ -249,6 +269,8 @@ erDiagram
     }
 ```
 
+*\*In the diagram above, `T10` in `matches.format` and `deliveries.fielder_id` reflect the updated `schema.sql` patch (existing Postgres databases require `ALTER TABLE` statements since `CREATE TABLE IF NOT EXISTS` does not modify existing tables). Also note `matches.winner_team_id` is `BIGINT REFERENCES teams(id)` in `schema.sql`.*
+
 ### Schema Notes & Drift
 
 - **Composite uniqueness constraints:**
@@ -256,8 +278,8 @@ erDiagram
   - `deliveries (match_id, seq)` enforces unique monotonic sequence numbers per match.
   - `over_predictions (match_id, innings_number, over_number, user_id)` restricts each user to one prediction per over.
 - **Indexes in `schema.sql`:** `idx_players_team`, `idx_deliveries_match_seq`, `idx_deliveries_innings_over`, `idx_predictions_lookup`, `idx_chat_match_created`, `idx_qa_match_type`.
-- **Referenced outside `schema.sql`:** `backend/src/routes/matches.js` additionally queries `match_lineups` (`match_id`, `team_id`, `player_id`, `batting_order`, `is_captain`, `is_wicket_keeper`), `over_field_maps` (`match_id`, `innings_id`, `over_number`, ...), and `deliveries.fielder_id`. These should be consolidated into `schema.sql` or versioned migrations.
-- **Field maps preload:** `App.jsx` currently keeps `fieldMaps` in state starting as `[]` and updates it via `handleFieldMapSaved`; wire an initial `GET` fetch in `loadBundle` if saved maps need to persist across refreshes.
+- **Tables outside base `schema.sql`:** `routes/matches.js` additionally queries `match_lineups` and `over_field_maps`. Confirm whether `backend/src/db/migrate_xi.js` creates them and consolidate DDL into versioned migrations.
+- **Field maps preload:** `App.jsx` starts `fieldMaps` at `[]` and updates it on save via `handleFieldMapSaved`; wire an initial `GET` fetch in `loadBundle` if saved maps need to persist across refreshes.
 - **Analytics zone vocabulary (`HeatMapPanel.jsx`):**
   - `pitch_zone`: `${length}_${line}` where `length` ∈ `{short, good, full, yorker}` and `line` ∈ `{wide_off, off, middle, leg, wide_leg}`
   - `shot_zone`: `{long_off, extra_cover, point, third_man, fine_leg, square_leg, mid_wicket, long_on}`
@@ -269,20 +291,33 @@ erDiagram
 
 ### In-Memory Demo Model (`id: 'demo'`)
 
-Because every match foreign key in PostgreSQL is `BIGINT`, the string id `'demo'` is intercepted by `demoRouter` (mounted at `/api/matches/demo` before `matchesRouter`) and `ws.js`. The simulator keeps up to `200` deliveries in memory, reads real `teams` and `players` from PostgreSQL once at startup (with built-in fallback squads), writes **0 rows** to Neon during looping ticks, and blocks `POST` writes to predictions/chat/Q&A on `demo` so requests never fall through to `BIGINT` queries.
+Because every match foreign key in PostgreSQL is `BIGINT`, the string id `'demo'` is intercepted by `demoRouter` (mounted at `/api/matches/demo` before `matchesRouter`) and `ws.js`. The simulator keeps up to `200` deliveries in memory, reads real `teams` and `players` from PostgreSQL once at startup (with built-in fallback squads), writes **0 rows** to Neon during looping ticks, and blocks `POST` writes to predictions/chat/Q&A on `demo` so requests never fall through to `BIGINT` queries. *(Note: `backend/src/demo/live.js` also exists alongside `ballSimulator.js`.)*
 
 ---
 
-## 3. Key Trade-offs & Known Limitations
+## 3. Contract & Verification Notes
+
+Verify these alignment points against `backend/test/contract.mjs`, `backend/test/scoring.test.js`, `routes/`, and `realtime/ws.js`:
+
+- **WebSocket payload format:** `ballSimulator.js` emits `{ type: 'delivery', delivery, snapshot }` with `delivery.seq` as a string (`String(this.seq)`). Confirm `ws.js` translates or emits `{ type: 'ball', seq: <integer> }` if automated tests expect that shape at `/ws?matchId=<id>&since=<seq>`.
+- **`getDeliveries` catch-up slicing & `overFilter`:** `ballSimulator.js` currently uses `filtered.slice(-limit)` (which drops the earliest missed deliveries if more than `200` are queued) and checks `overFilter !== undefined && overFilter !== ''` (so `null` coerces to over `0`).
+- **Predictions contract:** `schema.sql` models `predicted_runs INT` and `predicted_wicket BOOLEAN` on `over_predictions`—confirm `routes/predictions.js` maps any `{ innings, over, bucket }` (`0-5`, `6-10`, `11+`) contract and handles `'demo'` if required.
+- **Chat moderation status code:** Confirm `POST /api/matches/:id/chat` returns HTTP `422` when blocking abusive text if required by contract tests.
+- **Desktop field-map positioning:** In `index.css`, `.field-corner-card` and `.field-corner-pill` use `position: fixed` while `.kb-bottom-nav` switches to `position: absolute` inside the centered phone frame at `>= 541px`, so the corner widget anchors to the browser viewport edge on desktop.
+
+---
+
+## 4. Key Trade-offs & Known Limitations
 
 | Decision | Benefit | Trade-off / Known Gap | Future Path |
 | --- | --- | --- | --- |
 | **Native `ws` over Socket.IO / SSE** | Lightweight client/server footprint and full two-way control over rooms and `seq` catch-up | Client implements reconnect (exponential backoff + jitter), heartbeat, and `seq` catch-up manually | Add explicit REST gap-refetch if disconnect exceeds 100 missed deliveries |
 | **In-memory `demo` simulator bypassing DB & Redis Pub/Sub** | Avoids ~34,560 Postgres rows/day and Upstash Pub/Sub churn at a `2.5s` tick; cleanly supports non-numeric `'demo'` ID | Demo state resets on server restart; single-node broadcast only; chat/predictions/Q&A/admin disabled on `demo` | If horizontally scaling to multiple backend nodes, run simulator on one leader and publish via Redis |
-| **Derived scorecard computed on read (`matches.js`)** | Guarantees batting, bowling, maidens, FOW, and Manhattan chart always reflect the canonical `deliveries` log | Re-aggregates all match balls on every `/scorecard` request | Cache serialized scorecards in Redis keyed by `(match_id, last_seq)` for busy live matches |
-| **PostgreSQL over NoSQL** | Strong relational integrity, `UNIQUE` constraints, and clean joins across matches, players, predictions, and moderation | Schema changes require migrations; drift exists between `schema.sql` and `matches.js` | Adopt versioned SQL migrations (`match_lineups`, `over_field_maps`, `fielder_id`) |
-| **Plain CSS variables + raw SVG charts** | Custom mobile-first scoreboard look, pre-paint dark/light switching without flash, zero charting dependency | Stylesheet discipline needed as UI grows; limited interactive zoom/scrubbing | Modularize styles and adopt a charting library if adding multi-axis win-probability charts |
-| **Single `App.jsx` state container (with `Promise.allSettled`)** | Centralized state, resilient partial loads, and ref-based socket stability (`playerNameByIdRef`, `notifPrefsRef`) | Balls still trigger broad re-renders across tabs | Extract `useMatchSocket` hook and per-tab components |
+| **Derived scorecard computed on read (`routes/matches.js`, `routes/scorecard.js`, `utils/scoring.js`)** | Guarantees batting, bowling, maidens, FOW, and Manhattan chart always reflect the canonical `deliveries` log | Re-aggregates all match balls on every `/scorecard` request | Cache serialized scorecards in Redis keyed by `(match_id, last_seq)` for busy live matches |
+| **PostgreSQL over NoSQL** | Strong relational integrity, `UNIQUE` constraints, and clean joins across matches, players, predictions, and moderation | Schema changes require migrations; keep `schema.sql` and `migrate_xi.js` in sync | Adopt versioned SQL migrations (`match_lineups`, `over_field_maps`, `fielder_id`, `T10`) |
+| **Plain CSS variables + raw SVG charts** | Custom mobile-first scoreboard look, pre-paint dark/light switching without flash, zero charting dependency | Stylesheet discipline needed as UI grows; desktop `position: fixed` corner widget offset | Modularize styles and anchor floating field map relative to `.kb-phone` on desktop |
+| **Single `App.jsx` state container (`Promise.allSettled`)** | Centralized state, resilient partial loads, and ref-based socket stability (`playerNameByIdRef`, `notifPrefsRef`) | Balls still trigger broad re-renders across tabs; needs `loadingMatches` guard to avoid initial empty-state flash | Extract `useMatchSocket` hook and per-tab components |
 | **REST `limit=200` initial feed, `catchup` limit `100`** | Fast payloads for T20 matches | Longer formats (ODI / Test) miss early deliveries; long disconnects (>100 balls) truncate catch-up | Add cursor pagination (`beforeSeq`), list virtualization, and explicit gap-refetch |
-| **Grounded AI Q&A (`grounded_seq`)** | Ties every answer to a known delivery snapshot to cut score hallucination | Answers lag behind deliveries bowled during the LLM call | Display snapshot age clearly and cache common `over_break` summaries |
+| **Grounded AI Q&A (`grounded_seq`, `services/ai.js`)** | Ties every answer to a known delivery snapshot to cut score hallucination | Answers lag behind deliveries bowled during the LLM call | Display snapshot age clearly and cache common `over_break` summaries |
+| **Tests present (`backend/test/scoring.test.js`, `contract.mjs`)** | Dedicated unit & contract test files in repo | Confirm `backend/package.json` wires `"test": "vitest run"` and run in CI | Add frontend component smoke tests and GitHub Actions check |
 | **Opt-in flash pop-ups & in-tab alerts vs Web Push** | Non-intrusive defaults (`flashPopups: false`, `enabled: false`); zero push infrastructure required | Browser alerts stop when the tab is closed; only follows the active `selectedId` | Turn into an installable PWA with Web Push and multi-match subscriptions |
