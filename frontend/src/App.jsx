@@ -232,8 +232,6 @@ export default function App() {
   const [overSummary, setOverSummary] = useState(null);
   const [flash, setFlash] = useState(null);
   const [toast, setToast] = useState(null);
-  const [loadingMatches, setLoadingMatches] = useState(true);
-  const [bootError, setBootError] = useState('');
   const [loadingMatch, setLoadingMatch] = useState(false);
 
   // Forms
@@ -374,45 +372,27 @@ export default function App() {
   // 1. Boot load
   useEffect(() => {
     let cancelled = false;
-    setLoadingMatches(true);
-    setBootError('');
-
     async function boot() {
-      const matchesReq = apiFetch('/api/matches')
-        .then((data) => {
-          if (cancelled) return;
-          const list = data?.matches || [];
-          setMatches(list);
-          if (list.length > 0 && !selectedIdRef.current) {
-            setLoadingMatch(true);
-            setSelectedId(String(list[0].id));
-          }
-        })
-        .catch((err) => {
-          if (!cancelled) {
-            setBootError(err.message || 'Could not load matches.');
-          }
-        })
-        .finally(() => {
-          if (!cancelled) setLoadingMatches(false);
-        });
-
-      const otherReq = Promise.allSettled([
+      const results = await Promise.allSettled([
         apiFetch('/api/health'),
+        apiFetch('/api/matches'),
         apiFetch('/api/teams'),
         apiFetch('/api/players'),
-      ]).then((results) => {
-        if (cancelled) return;
-        if (results[1].status === 'fulfilled') {
-          setTeams(results[1].value?.teams || []);
-        }
-        if (results[2].status === 'fulfilled') {
-          setPlayers(results[2].value?.players || []);
-        }
-      });
-
-      await Promise.allSettled([matchesReq, otherReq]);
+      ]);
       if (cancelled) return;
+      if (results[1].status === 'fulfilled') {
+        const list = results[1].value?.matches || [];
+        setMatches(list);
+        if (list.length > 0) {
+          setSelectedId((prev) => prev || String(list[0].id));
+        }
+      }
+      if (results[2].status === 'fulfilled') {
+        setTeams(results[2].value?.teams || []);
+      }
+      if (results[3].status === 'fulfilled') {
+        setPlayers(results[3].value?.players || []);
+      }
 
       if (getToken()) {
         try {
@@ -424,7 +404,6 @@ export default function App() {
         }
       }
     }
-
     boot();
     return () => {
       cancelled = true;
@@ -487,7 +466,7 @@ export default function App() {
         apiFetch(`/api/matches/${matchId}/predictions/summary`),
         apiFetch(`/api/matches/${matchId}/leaderboard`),
       ];
-      if (user && String(matchId) !== 'demo') {
+      if (user) {
         calls.push(apiFetch(`/api/matches/${matchId}/predictions/me`));
       }
       const res = await Promise.allSettled(calls);
@@ -577,7 +556,7 @@ export default function App() {
 
   // 3. Load signed-in user predictions for selected DB-backed match
   useEffect(() => {
-    if (!selectedId || !user || String(selectedId) === 'demo') {
+    if (!selectedId || !user) {
       setMyPreds({ total_points: 0, predictions: [] });
       return;
     }
@@ -629,7 +608,6 @@ export default function App() {
         if (msg.type === 'match_reset') {
           // NOTE: Safe when ballSimulator.js clears its buffered deliveries on reset.
           // If it retains previous-loop balls with monotonic seq, remove the reset to '0'.
-          lastSeqRef.current = '0';
           knownInningsRef.current = new Set();
           setDeliveries([]);
           setOverSummary(null);
@@ -654,7 +632,12 @@ export default function App() {
           return;
         }
 
-        if (msg.type === 'delivery') {
+        if (msg.type === 'commentary') {
+          setDeliveries((prev) => prev.map((x) => (Number(x.seq) === msg.seq ? { ...x, commentary: msg.text } : x)));
+          return;
+        }
+
+        if (msg.type === 'ball') {
           const d = msg.delivery;
           const snap = msg.snapshot;
           const seqNum = d?.seq != null ? Number(d.seq) : null;
@@ -1063,7 +1046,6 @@ export default function App() {
   async function handlePredictSubmit(e) {
     e.preventDefault();
     if (!user) return setAuthOpen(true);
-    if (isDemo) return showToast('Predictions are disabled on the looping demo match.', 'error');
     setSubmitting(true);
     try {
       await apiFetch(`/api/matches/${selectedId}/predictions`, {
@@ -1086,7 +1068,6 @@ export default function App() {
   async function handleChatSubmit(e) {
     e.preventDefault();
     if (!user) return setAuthOpen(true);
-    if (isDemo) return showToast('Chat is disabled on the looping demo match.', 'error');
     const body = chatInput.trim();
     if (!body) return;
     setSubmitting(true);
@@ -1115,7 +1096,6 @@ export default function App() {
   async function handleAskSubmit(e) {
     e.preventDefault();
     if (!user) return setAuthOpen(true);
-    if (isDemo) return showToast('AI Q&A is disabled on the looping demo match.', 'error');
     const question = qaInput.trim();
     if (!question) return;
     setSubmitting(true);
@@ -1307,20 +1287,7 @@ export default function App() {
             {screen === 'matches' ? (
               <div className="kb-pane">
                 <h3 style={{ margin: 0, fontSize: 16, fontWeight: 800 }}>All Matches</h3>
-                {loadingMatches ? (
-                  <p className="kb-muted">Loading matches…</p>
-                ) : bootError && matches.length === 0 ? (
-                  <div className="kb-card">
-                    <p className="inline-err">{bootError}</p>
-                    <button
-                      type="button"
-                      className="kb-btn-primary"
-                      onClick={() => window.location.reload()}
-                    >
-                      Retry
-                    </button>
-                  </div>
-                ) : matches.length === 0 ? (
+                {matches.length === 0 ? (
                   <p className="kb-muted">No matches available yet.</p>
                 ) : (
                   matches.map((m) => (
@@ -1353,22 +1320,9 @@ export default function App() {
                   ))
                 )}
               </div>
-            ) : (loadingMatches || loadingMatch) && !activeMatch ? (
+            ) : loadingMatch && !activeMatch ? (
               <div className="kb-pane">
                 <p className="kb-muted">Loading match…</p>
-              </div>
-            ) : bootError && !activeMatch ? (
-              <div className="kb-pane">
-                <div className="kb-card">
-                  <p className="inline-err">{bootError}</p>
-                  <button
-                    type="button"
-                    className="kb-btn-primary"
-                    onClick={() => window.location.reload()}
-                  >
-                    Retry
-                  </button>
-                </div>
               </div>
             ) : !activeMatch ? (
               <div className="kb-pane">
