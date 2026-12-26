@@ -232,6 +232,8 @@ export default function App() {
   const [overSummary, setOverSummary] = useState(null);
   const [flash, setFlash] = useState(null);
   const [toast, setToast] = useState(null);
+  const [loadingMatches, setLoadingMatches] = useState(true);
+  const [bootError, setBootError] = useState('');
   const [loadingMatch, setLoadingMatch] = useState(false);
 
   // Forms
@@ -372,27 +374,45 @@ export default function App() {
   // 1. Boot load
   useEffect(() => {
     let cancelled = false;
+    setLoadingMatches(true);
+    setBootError('');
+
     async function boot() {
-      const results = await Promise.allSettled([
+      const matchesReq = apiFetch('/api/matches')
+        .then((data) => {
+          if (cancelled) return;
+          const list = data?.matches || [];
+          setMatches(list);
+          if (list.length > 0 && !selectedIdRef.current) {
+            setLoadingMatch(true);
+            setSelectedId(String(list[0].id));
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setBootError(err.message || 'Could not load matches.');
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingMatches(false);
+        });
+
+      const otherReq = Promise.allSettled([
         apiFetch('/api/health'),
-        apiFetch('/api/matches'),
         apiFetch('/api/teams'),
         apiFetch('/api/players'),
-      ]);
-      if (cancelled) return;
-      if (results[1].status === 'fulfilled') {
-        const list = results[1].value?.matches || [];
-        setMatches(list);
-        if (list.length > 0) {
-          setSelectedId((prev) => prev || String(list[0].id));
+      ]).then((results) => {
+        if (cancelled) return;
+        if (results[1].status === 'fulfilled') {
+          setTeams(results[1].value?.teams || []);
         }
-      }
-      if (results[2].status === 'fulfilled') {
-        setTeams(results[2].value?.teams || []);
-      }
-      if (results[3].status === 'fulfilled') {
-        setPlayers(results[3].value?.players || []);
-      }
+        if (results[2].status === 'fulfilled') {
+          setPlayers(results[2].value?.players || []);
+        }
+      });
+
+      await Promise.allSettled([matchesReq, otherReq]);
+      if (cancelled) return;
 
       if (getToken()) {
         try {
@@ -404,6 +424,7 @@ export default function App() {
         }
       }
     }
+
     boot();
     return () => {
       cancelled = true;
@@ -1286,7 +1307,20 @@ export default function App() {
             {screen === 'matches' ? (
               <div className="kb-pane">
                 <h3 style={{ margin: 0, fontSize: 16, fontWeight: 800 }}>All Matches</h3>
-                {matches.length === 0 ? (
+                {loadingMatches ? (
+                  <p className="kb-muted">Loading matches…</p>
+                ) : bootError && matches.length === 0 ? (
+                  <div className="kb-card">
+                    <p className="inline-err">{bootError}</p>
+                    <button
+                      type="button"
+                      className="kb-btn-primary"
+                      onClick={() => window.location.reload()}
+                    >
+                      Retry
+                    </button>
+                  </div>
+                ) : matches.length === 0 ? (
                   <p className="kb-muted">No matches available yet.</p>
                 ) : (
                   matches.map((m) => (
@@ -1319,9 +1353,22 @@ export default function App() {
                   ))
                 )}
               </div>
-            ) : loadingMatch && !activeMatch ? (
+            ) : (loadingMatches || loadingMatch) && !activeMatch ? (
               <div className="kb-pane">
                 <p className="kb-muted">Loading match…</p>
+              </div>
+            ) : bootError && !activeMatch ? (
+              <div className="kb-pane">
+                <div className="kb-card">
+                  <p className="inline-err">{bootError}</p>
+                  <button
+                    type="button"
+                    className="kb-btn-primary"
+                    onClick={() => window.location.reload()}
+                  >
+                    Retry
+                  </button>
+                </div>
               </div>
             ) : !activeMatch ? (
               <div className="kb-pane">
