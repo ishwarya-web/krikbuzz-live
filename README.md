@@ -23,6 +23,7 @@ Full-screen celebration pop-ups for 4s, 6s, and wickets (`MatchCanvasFlash`) are
 ```text
 .
 ├── backend/
+│   ├── package.json
 │   └── src/
 │       ├── server.js              # Express app, static dist serving, startup, shutdown
 │       ├── db/
@@ -58,7 +59,6 @@ Full-screen celebration pop-ups for 4s, 6s, and wickets (`MatchCanvasFlash`) are
 │           ├── PlayerDrawer.jsx   # Player / team slide-over drawer
 │           └── ScorecardPanel.jsx # Innings scorecard & Manhattan SVG chart
 ├── README.md
-├── package.json
 └── ARCHITECTURE.md
 ```
 
